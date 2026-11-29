@@ -8,6 +8,7 @@
 	import { app } from '$lib/stores/app.svelte';
 	import { initErrorHandler } from '$lib/utils/errorHandler';
 	import { authApi } from '$lib/api';
+	import { iniciarPollerSyncWeb, detenerPollerSyncWeb } from '$lib/api/syncWebPoller';
 	import { validarSesion } from '$lib/utils/guards';
 	import Toast from '$lib/components/Toast.svelte';
 	import Icon from '$lib/components/Icon.svelte';
@@ -61,6 +62,21 @@
 		void empresa.cargarPublica();
 		// Versión real de la app (backend, package_info) para el pie del menú.
 		void app.cargarVersion();
+	});
+
+	// ── Poller Web → ERP (Fase B): feed incremental cada 30 s ──
+	// Vive a nivel de layout para que las reservas y los tokens de pago sigan
+	// llegando aunque el usuario esté en otra pantalla. El cursor se persiste
+	// en Firebird, así un reinicio no reimporta lo ya aplicado.
+	let pollerActivo = false;
+	$effect(() => {
+		if (session.isAuthenticated && session.token) {
+			pollerActivo = true;
+			iniciarPollerSyncWeb(() => session.token);
+		} else if (pollerActivo) {
+			pollerActivo = false;
+			detenerPollerSyncWeb();
+		}
 	});
 
 	// ── Tema por usuario (persistido en BD, tabla usuarios) ──

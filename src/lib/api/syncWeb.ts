@@ -1,4 +1,10 @@
 // syncWeb.ts — Cliente de sincronización con la plataforma Web (Neon PostgreSQL)
+//
+// Fase A: feed incremental `GET /api/sync/events?since=<revisión>`.
+// Fase B: el token de garantía viaja en `payment` y se persiste en Firebird
+// (`WEB_RESERVA_PAGO`) junto al cursor local (`WEB_SYNC_CURSOR`), para que el
+// poller de 30 s reanude sin volver a importar nada.
+import { invokeCmd } from './base';
 import { clienteApi } from './clientes';
 import { reservaApi } from './reservas';
 
@@ -18,6 +24,8 @@ export interface WebReservation {
 	insurancePlan: string;
 	synced: boolean;
 	desktopRef: string | null;
+	/** Revisión global del feed (la usa el cursor `since`). */
+	syncRevision?: number;
 	signatureDataUrl?: string | null;
 	docPhotoUrl?: string | null;
 	licensePhotoUrl?: string | null;
@@ -44,7 +52,23 @@ export interface WebReservation {
 		status: string;
 		cardBrand?: string;
 		cardLast4?: string;
+		/** Token de garantía de PlacetoPay para cobrar en mostrador. */
+		token?: string | null;
+		tokenStatus?: string | null;
+		tokenValidUntil?: string | null;
+		tokenFranchise?: string | null;
 	} | null;
+}
+
+/** Respuesta de `GET /api/sync/events`. */
+export interface SyncEventosResp {
+	ok: boolean;
+	since: number;
+	nextSince: number;
+	hasMore: boolean;
+	count: number;
+	reservations: WebReservation[];
+	error?: string;
 }
 
 export interface SyncWebResult {
@@ -56,22 +80,82 @@ export interface SyncWebResult {
 	errores: string[];
 }
 
-export const DEFAULT_WEB_SYNC_URL = 'https://dinamo-rent-a-car.vercel.app/api/sync';
-export const DEFAULT_WEB_SYNC_TOKEN = 'dinamo-desktop-sync-secret-2026';
+/** Resultado de un ciclo del feed (poller o botón «Sincronizar ahora»). */
+export interface SyncCicloResult {
+	ok: boolean;
+	importadas: number;
+	actualizadas: number;
+	revisadas: number;
+	cursor: number;
+	errores: string[];
+	/**
+	 * Motivo por el que `GET /api/sync/events` falló y el ciclo cayó al flujo
+	 * clásico de pendientes. Ausente = el feed funcionó.
+	 */
+	feedFallido?: string;
+}
 
-function getSyncConfig() {
-	if (typeof window !== 'undefined') {
-		const storedUrl = localStorage.getItem('dinamo.web.sync_url');
-		const storedToken = localStorage.getItem('dinamo.web.sync_token');
-		return {
-			url: storedUrl || DEFAULT_WEB_SYNC_URL,
-			token: storedToken || DEFAULT_WEB_SYNC_TOKEN
-		};
+/** Token de pago persistido en Firebird (espejo de `repositories/sync_web.rs`). */
+export interface PagoWeb {
+	idWeb: string;
+	codigo: string;
+	idReserva: number | null;
+	token: string | null;
+	tokenStatus: string | null;
+	tokenValidUntil: string | null;
+	tokenFranchise: string | null;
+	cardBrand: string | null;
+	cardLast4: string | null;
+	estadoWeb: string | null;
+}
+
+export const DEFAULT_WEB_SYNC_URL = 'https://www.dinamorentacar.co/api/sync';
+
+let cachedIniConfig: { url: string; token: string } | null = null;
+
+async function getSyncConfig(sessionId?: string): Promise<{ url: string; token: string }> {
+	if (sessionId) {
+		try {
+			const cfg = await invokeCmd<{ url: string; token: string }>('sync_web_obtener_config', {
+				sessionId
+			});
+			const url = (cfg.url || '').trim() || DEFAULT_WEB_SYNC_URL;
+			const token = (cfg.token || '').trim();
+			cachedIniConfig = { url, token };
+		} catch {
+			// Fuera de Tauri (Vitest/navegador) o sin comando disponible: seguir con respaldo local.
+		}
 	}
+
+	const storedUrl =
+		typeof window !== 'undefined' ? localStorage.getItem('dinamo.web.sync_url')?.trim() : '';
+	const storedToken =
+		typeof window !== 'undefined' ? localStorage.getItem('dinamo.web.sync_token')?.trim() : '';
+
 	return {
-		url: DEFAULT_WEB_SYNC_URL,
-		token: DEFAULT_WEB_SYNC_TOKEN
+		url: storedUrl || cachedIniConfig?.url || DEFAULT_WEB_SYNC_URL,
+		token: storedToken || cachedIniConfig?.token || ''
 	};
+}
+
+/** Proyecta el pago de la web al registro que se persiste en Firebird. */
+function pagoDeReserva(webR: WebReservation, idReserva: number | null): PagoWeb {
+	return {
+		idWeb: webR.id,
+		codigo: webR.code,
+		idReserva,
+		token: webR.payment?.token ?? null,
+		tokenStatus: webR.payment?.tokenStatus ?? null,
+		tokenValidUntil: webR.payment?.tokenValidUntil ?? null,
+		tokenFranchise: webR.payment?.tokenFranchise ?? null,
+		cardBrand: webR.payment?.cardBrand ?? null,
+		cardLast4: webR.payment?.cardLast4 ?? null,
+		estadoWeb: webR.status ?? null
+	};
+}
+
+function soloFecha(valor: string): string {
+	return valor.includes('T') ? valor.split('T')[0] : valor;
 }
 
 export const syncWebApi = {
@@ -80,12 +164,16 @@ export const syncWebApi = {
 	 */
 	consultarPendientes: async (
 		customUrl?: string,
-		customToken?: string
+		customToken?: string,
+		sessionId?: string
 	): Promise<{ ok: boolean; count: number; reservations: WebReservation[] }> => {
 		try {
-			const config = getSyncConfig();
+			const config = await getSyncConfig(sessionId);
 			const syncUrl = customUrl || config.url;
 			const syncToken = customToken || config.token;
+			if (!syncToken) {
+				return { ok: false, count: 0, reservations: [] };
+			}
 
 			const res = await fetch(`${syncUrl}?pending=true`, {
 				headers: {
@@ -107,17 +195,212 @@ export const syncWebApi = {
 	},
 
 	/**
-	 * Descarga e importa reservas web garantizando CERO DUPLICADOS de clientes en Firebird
+	 * Feed incremental de la web (`/api/sync/events`).
+	 * No lanza: devuelve `ok: false` si el endpoint aún no está desplegado o
+	 * rechaza la credencial (el llamador cae al flujo clásico de pendientes).
+	 */
+	consultarEventos: async (
+		since: number,
+		limit = 100,
+		customUrl?: string,
+		customToken?: string
+	): Promise<SyncEventosResp> => {
+		const vacio: SyncEventosResp = {
+			ok: false,
+			since,
+			nextSince: since,
+			hasMore: false,
+			count: 0,
+			reservations: []
+		};
+		try {
+			const config = await getSyncConfig();
+			const syncUrl = customUrl || config.url;
+			const syncToken = customToken || config.token;
+			if (!syncToken) {
+				return { ...vacio, error: 'Falta configurar [web_sync].token en config.ini' };
+			}
+
+			const res = await fetch(`${syncUrl}/events?since=${since}&limit=${limit}`, {
+				headers: { 'x-sync-token': syncToken }
+			});
+			const data = await res.json();
+			if (!res.ok || !data?.ok) return { ...vacio, error: data?.error };
+			return {
+				ok: true,
+				since: Number(data.since ?? since),
+				nextSince: Number(data.nextSince ?? since),
+				hasMore: Boolean(data.hasMore),
+				count: Number(data.count ?? 0),
+				reservations: (data.reservations ?? []) as WebReservation[]
+			};
+		} catch (e) {
+			return { ...vacio, error: (e as Error).message };
+		}
+	},
+
+	/** Cursor local del feed (null = primera sincronización). */
+	leerCursor: (sessionId: string) =>
+		invokeCmd<number | null>('sync_web_leer_cursor', { sessionId }),
+
+	/** Persiste el cursor tras aplicar un lote de eventos. */
+	guardarCursor: (sessionId: string, revision: number) =>
+		invokeCmd<number>('sync_web_guardar_cursor', { sessionId, revision }),
+
+	/** Pago ya importado de esa reserva web (null = nunca se importó). */
+	obtenerPago: (sessionId: string, idWeb: string) =>
+		invokeCmd<PagoWeb | null>('sync_web_obtener_pago', { sessionId, idWeb }),
+
+	/** Guarda el token de garantía de una reserva web. */
+	guardarPago: (sessionId: string, pago: PagoWeb) =>
+		invokeCmd<PagoWeb>('sync_web_guardar_pago', { sessionId, pago }),
+
+	/**
+	 * Descarga e importa reservas web garantizando CERO DUPLICADOS de clientes
+	 * en Firebird. Idempotente también frente a la reserva local: si el pago de
+	 * esa reserva web ya tiene `idReserva`, solo refresca el token.
+	 */
+	importarReserva: async (
+		sessionId: string,
+		webR: WebReservation
+	): Promise<{ importada: boolean; idReserva: number }> => {
+		const pagoExistente = await syncWebApi.obtenerPago(sessionId, webR.id);
+		if (pagoExistente?.idReserva) {
+			await syncWebApi.guardarPago(sessionId, pagoDeReserva(webR, pagoExistente.idReserva));
+			return { importada: false, idReserva: pagoExistente.idReserva };
+		}
+
+		// ── PASO 1: Deduplicación estricta de cliente en Firebird ──
+		const cleanDoc = webR.customer.docNumber.trim();
+		let idCliente: number;
+
+		const busqueda = await clienteApi.listar(sessionId, cleanDoc);
+		const clienteExistente = busqueda.find((c) => c.cliente.noDoc?.trim() === cleanDoc);
+
+		if (clienteExistente) {
+			idCliente = clienteExistente.cliente.id;
+		} else {
+			// Crear nuevo cliente con cifrado PII automático
+			const nuevoCliente = await clienteApi.crear(sessionId, {
+				tipoDoc: webR.customer.docType || 'CC',
+				noDoc: cleanDoc,
+				nombres: webR.customer.names || webR.customer.fullName,
+				apellidos: webR.customer.lastnames || '',
+				celular: webR.customer.phone,
+				email: webR.customer.email,
+				hotel: webR.customer.hotel || undefined,
+				noLicencia: webR.customer.license || undefined,
+				estado: 'Activo'
+			});
+			idCliente = nuevoCliente.cliente.id;
+		}
+
+		// ── PASO 2: Inserción de la reserva en Firebird ──
+		const fechaRec = soloFecha(webR.pickupDate);
+		const fechaRet = soloFecha(webR.returnDate);
+
+		const tieneDoc = webR.docPhotoUrl ? 'SÍ (Digitalizado)' : 'NO';
+		const tieneLic = webR.licensePhotoUrl ? 'SÍ (Digitalizada)' : 'NO';
+		const tieneFirma = webR.signatureDataUrl ? 'SÍ (Firmado digitalmente)' : 'NO';
+
+		const obs =
+			`[ORIGEN: WEB - ${webR.code}]\n` +
+			`Pago: PAGADA ONLINE Place to Pay (${webR.payment?.cardBrand || 'Tarjeta'} •••• ${webR.payment?.cardLast4 || ''})\n` +
+			`Vehículo Solicitado: ${webR.vehicle.name}\n` +
+			`Cobertura: ${webR.insurancePlan === 'TOTAL' ? 'Total Cero Deducible' : 'Básica Legal'}\n` +
+			`Garantía a bloquear en mostrador: $${webR.blockingAmount.toLocaleString('es-CO')}\n` +
+			`Documento: ${tieneDoc} | Licencia: ${tieneLic} | Firma: ${tieneFirma}`;
+
+		const reservaCreada = await reservaApi.crear(sessionId, {
+			idCliente,
+			nombreCliente: webR.customer.fullName,
+			fechaRecogida: fechaRec,
+			horaRecogida: webR.pickupTime || '10:00',
+			ubicacionRecogida: webR.pickupLocation,
+			fechaRetorno: fechaRet,
+			horaRetorno: webR.returnTime || '10:00',
+			ubicacionRetorno: webR.returnLocation,
+			categoriaVehiculo: webR.vehicle.name,
+			placaAsignada: webR.vehicle.plate || undefined,
+			diasCalculados: webR.days,
+			horasExtras: 0,
+			valorDia: String(Math.round(webR.totalAmount / (webR.days || 1))),
+			valorHoraAdic: '0',
+			costoLavado: '0',
+			abono: String(webR.totalAmount),
+			total: String(webR.totalAmount),
+			estado: 'Confirmada',
+			observaciones: obs
+		});
+
+		// ── PASO 3: Persistir el token de garantía (Fase B) ──
+		await syncWebApi.guardarPago(sessionId, pagoDeReserva(webR, reservaCreada.id));
+
+		// ── PASO 4: Notificar a la Web la confirmación con IDs de mostrador ──
+		try {
+			const config = await getSyncConfig(sessionId);
+			if (config.token) {
+				await fetch(config.url, {
+					method: 'POST',
+					headers: {
+						'Content-Type': 'application/json',
+						'x-sync-token': config.token
+					},
+					body: JSON.stringify({
+						entity: 'RESERVATION',
+						entityId: webR.id,
+						desktopRef: `RES-FB-${reservaCreada.id}`,
+						desktopCustomerId: idCliente
+					})
+				});
+			}
+		} catch (e) {
+			// La reserva ya está en Firebird y el pago guardado: el ACK se
+			// reintenta en el próximo evento (la importación es idempotente).
+			console.warn(`No se pudo confirmar la reserva web ${webR.code} a la web:`, e);
+		}
+
+		// Guardar en caché local los documentos digitales para consulta inmediata en mostrador
+		if (
+			typeof window !== 'undefined' &&
+			(webR.docPhotoUrl || webR.licensePhotoUrl || webR.signatureDataUrl)
+		) {
+			try {
+				localStorage.setItem(
+					`dinamo.docs.${webR.code}`,
+					JSON.stringify({
+						code: webR.code,
+						docPhotoUrl: webR.docPhotoUrl,
+						licensePhotoUrl: webR.licensePhotoUrl,
+						signatureDataUrl: webR.signatureDataUrl,
+						customer: {
+							fullName: webR.customer.fullName,
+							docNumber: webR.customer.docNumber,
+							docType: webR.customer.docType,
+							license: webR.customer.license,
+							phone: webR.customer.phone,
+							email: webR.customer.email
+						}
+					})
+				);
+			} catch {
+				// Ignorar cuota de localStorage excedida
+			}
+		}
+
+		return { importada: true, idReserva: reservaCreada.id };
+	},
+
+	/**
+	 * Importa las reservas que la web marca como pendientes (flujo clásico).
+	 * Se conserva como respaldo: si `/api/sync/events` no está desplegado, el
+	 * botón del mostrador sigue funcionando.
 	 */
 	sincronizarReservas: async (
 		sessionId: string,
 		customUrl?: string,
 		customToken?: string
 	): Promise<SyncWebResult> => {
-		const config = getSyncConfig();
-		const syncUrl = customUrl || config.url;
-		const syncToken = customToken || config.token;
-
 		const resultado: SyncWebResult = {
 			ok: true,
 			totalPendientes: 0,
@@ -128,7 +411,8 @@ export const syncWebApi = {
 		};
 
 		try {
-			const pendientesRes = await syncWebApi.consultarPendientes(syncUrl, syncToken);
+			await getSyncConfig(sessionId);
+			const pendientesRes = await syncWebApi.consultarPendientes(customUrl, customToken);
 			if (!pendientesRes.ok || pendientesRes.reservations.length === 0) {
 				return resultado;
 			}
@@ -137,120 +421,8 @@ export const syncWebApi = {
 
 			for (const webR of pendientesRes.reservations) {
 				try {
-					// ── PASO 1: Deduplicación estricta de cliente en Firebird ──
-					const cleanDoc = webR.customer.docNumber.trim();
-					let idCliente: number | null = null;
-
-					// Buscar si ya existe en clientes por documento
-					const busqueda = await clienteApi.listar(sessionId, cleanDoc);
-					const clienteExistente = busqueda.find((c) => c.cliente.noDoc?.trim() === cleanDoc);
-
-					if (clienteExistente) {
-						idCliente = clienteExistente.cliente.id;
-						resultado.clientesReutilizados++;
-					} else {
-						// Crear nuevo cliente con cifrado PII automático
-						const nuevoCliente = await clienteApi.crear(sessionId, {
-							tipoDoc: webR.customer.docType || 'CC',
-							noDoc: cleanDoc,
-							nombres: webR.customer.names || webR.customer.fullName,
-							apellidos: webR.customer.lastnames || '',
-							celular: webR.customer.phone,
-							email: webR.customer.email,
-							hotel: webR.customer.hotel || undefined,
-							noLicencia: webR.customer.license || undefined,
-							estado: 'Activo'
-						});
-						idCliente = nuevoCliente.cliente.id;
-						resultado.clientesNuevos++;
-					}
-
-					// ── PASO 2: Inserción de la reserva en Firebird ──
-					const fechaRec = webR.pickupDate.includes('T')
-						? webR.pickupDate.split('T')[0]
-						: webR.pickupDate;
-					const fechaRet = webR.returnDate.includes('T')
-						? webR.returnDate.split('T')[0]
-						: webR.returnDate;
-
-					const tieneDoc = webR.docPhotoUrl ? 'SÍ (Digitalizado)' : 'NO';
-					const tieneLic = webR.licensePhotoUrl ? 'SÍ (Digitalizada)' : 'NO';
-					const tieneFirma = webR.signatureDataUrl ? 'SÍ (Firmado digitalmente)' : 'NO';
-
-					const obs =
-						`[ORIGEN: WEB - ${webR.code}]\n` +
-						`Pago: PAGADA ONLINE Place to Pay (${webR.payment?.cardBrand || 'Tarjeta'} •••• ${webR.payment?.cardLast4 || ''})\n` +
-						`Vehículo Solicitado: ${webR.vehicle.name}\n` +
-						`Cobertura: ${webR.insurancePlan === 'TOTAL' ? 'Total Cero Deducible' : 'Básica Legal'}\n` +
-						`Garantía a bloquear en mostrador: $${webR.blockingAmount.toLocaleString('es-CO')}\n` +
-						`Documento: ${tieneDoc} | Licencia: ${tieneLic} | Firma: ${tieneFirma}`;
-
-					const reservaCreada = await reservaApi.crear(sessionId, {
-						idCliente,
-						nombreCliente: webR.customer.fullName,
-						fechaRecogida: fechaRec,
-						horaRecogida: webR.pickupTime || '10:00',
-						ubicacionRecogida: webR.pickupLocation,
-						fechaRetorno: fechaRet,
-						horaRetorno: webR.returnTime || '10:00',
-						ubicacionRetorno: webR.returnLocation,
-						categoriaVehiculo: webR.vehicle.name,
-						placaAsignada: webR.vehicle.plate || undefined,
-						diasCalculados: webR.days,
-						horasExtras: 0,
-						valorDia: String(Math.round(webR.totalAmount / (webR.days || 1))),
-						valorHoraAdic: '0',
-						costoLavado: '0',
-						abono: String(webR.totalAmount),
-						total: String(webR.totalAmount),
-						estado: 'Confirmada',
-						observaciones: obs
-					});
-
-					// ── PASO 3: Notificar a la Web la confirmación con IDs de mostrador ──
-					await fetch(syncUrl, {
-						method: 'POST',
-						headers: {
-							'Content-Type': 'application/json',
-							'x-sync-token': syncToken
-						},
-						body: JSON.stringify({
-							entity: 'RESERVATION',
-							entityId: webR.id,
-							desktopRef: `RES-FB-${reservaCreada.id}`,
-							desktopCustomerId: idCliente
-						})
-					});
-
-					// Guardar en caché local los documentos digitales para consulta inmediata en mostrador
-					if (
-						typeof window !== 'undefined' &&
-						(webR.docPhotoUrl || webR.licensePhotoUrl || webR.signatureDataUrl)
-					) {
-						try {
-							localStorage.setItem(
-								`dinamo.docs.${webR.code}`,
-								JSON.stringify({
-									code: webR.code,
-									docPhotoUrl: webR.docPhotoUrl,
-									licensePhotoUrl: webR.licensePhotoUrl,
-									signatureDataUrl: webR.signatureDataUrl,
-									customer: {
-										fullName: webR.customer.fullName,
-										docNumber: webR.customer.docNumber,
-										docType: webR.customer.docType,
-										license: webR.customer.license,
-										phone: webR.customer.phone,
-										email: webR.customer.email
-									}
-								})
-							);
-						} catch {
-							// Ignorar cuota de localStorage excedida
-						}
-					}
-
-					resultado.importadas++;
+					const res = await syncWebApi.importarReserva(sessionId, webR);
+					if (res.importada) resultado.importadas++;
 				} catch (err) {
 					console.error(`Error importando reserva web ${webR.code}:`, err);
 					resultado.errores.push(`${webR.code}: ${(err as Error).message}`);
@@ -263,6 +435,98 @@ export const syncWebApi = {
 			resultado.errores.push((e as Error).message);
 			return resultado;
 		}
+	},
+
+	/**
+	 * Aplica el feed incremental desde el cursor local: importa reservas
+	 * nuevas, refresca el token de las ya importadas y avanza el cursor.
+	 *
+	 * El cursor SOLO avanza hasta el último evento aplicado con éxito: si un
+	 * evento falla, se detiene ahí y el siguiente ciclo lo reintenta.
+	 */
+	sincronizarEventos: async (sessionId: string): Promise<SyncCicloResult> => {
+		const resultado: SyncCicloResult = {
+			ok: true,
+			importadas: 0,
+			actualizadas: 0,
+			revisadas: 0,
+			cursor: 0,
+			errores: []
+		};
+
+		let cursor: number | null = 0;
+		try {
+			await getSyncConfig(sessionId);
+			cursor = await syncWebApi.leerCursor(sessionId);
+		} catch (e) {
+			resultado.ok = false;
+			resultado.errores.push(`No se pudo leer el cursor local: ${(e as Error).message}`);
+			return resultado;
+		}
+		// Sin cursor guardado = primera pasada tras actualizar el ERP: se importa
+		// solo el atraso real (reservas que la web marca como NO sincronizadas) y
+		// se fija la línea base en la última revisión, para no reimportar el
+		// histórico que ya tiene su reserva local.
+		const primeraPasada = cursor === null;
+		resultado.cursor = cursor ?? 0;
+
+		for (;;) {
+			const eventos = await syncWebApi.consultarEventos(cursor ?? 0);
+			if (!eventos.ok) {
+				// Fase A aún no desplegada (404), credencial rechazada o error del
+				// servidor: usar el flujo clásico para no dejar el botón inservible.
+				// El motivo NO se descarta: sin él, una Fase A rota pasa inadvertida.
+				const motivo = eventos.error || 'sin detalle del servidor';
+				console.warn(
+					`[Sync Web] /api/sync/events falló (${motivo}); se usa el flujo de pendientes.`
+				);
+				const clasica = await syncWebApi.sincronizarReservas(sessionId);
+				return {
+					ok: clasica.ok,
+					importadas: clasica.importadas,
+					actualizadas: 0,
+					revisadas: clasica.totalPendientes,
+					cursor: cursor ?? 0,
+					errores: clasica.errores,
+					feedFallido: motivo
+				};
+			}
+
+			for (const webR of eventos.reservations) {
+				resultado.revisadas++;
+				// Primera pasada: el histórico ya sincronizado no se reimporta.
+				if (primeraPasada && webR.synced) continue;
+				try {
+					const res = await syncWebApi.importarReserva(sessionId, webR);
+					if (res.importada) resultado.importadas++;
+					else resultado.actualizadas++;
+					// Avance por evento: si el siguiente falla, no se pierde.
+					if (typeof webR.syncRevision === 'number') {
+						cursor = Math.max(cursor ?? 0, webR.syncRevision);
+					}
+				} catch (err) {
+					resultado.ok = false;
+					resultado.errores.push(`${webR.code}: ${(err as Error).message}`);
+					break;
+				}
+			}
+
+			const fallo = !resultado.ok;
+			if (!fallo) cursor = Math.max(cursor ?? 0, eventos.nextSince);
+
+			try {
+				await syncWebApi.guardarCursor(sessionId, cursor ?? 0);
+				resultado.cursor = cursor ?? 0;
+			} catch (e) {
+				resultado.ok = false;
+				resultado.errores.push(`No se pudo guardar el cursor local: ${(e as Error).message}`);
+				return resultado;
+			}
+
+			if (fallo || !eventos.hasMore || eventos.count === 0) break;
+		}
+
+		return resultado;
 	},
 
 	/**
@@ -307,9 +571,12 @@ export const syncWebApi = {
 
 		// 2. Consultar a la Web API
 		try {
-			const config = getSyncConfig();
+			const config = await getSyncConfig();
 			const syncUrl = customUrl || config.url;
 			const syncToken = customToken || config.token;
+			if (!syncToken) {
+				return { ok: false, error: 'Falta configurar [web_sync].token en config.ini' };
+			}
 
 			const res = await fetch(`${syncUrl}?code=${encodeURIComponent(cleanCode)}`, {
 				headers: {

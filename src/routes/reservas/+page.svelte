@@ -12,6 +12,7 @@
 		type Auto,
 		type BusinessLists
 	} from '$lib/api';
+	import { ejecutarCicloSyncWeb, suscribirCicloSyncWeb } from '$lib/api/syncWebPoller';
 	import { session } from '$lib/stores/session.svelte';
 	import { businessLists } from '$lib/stores/business.svelte';
 	import { toast } from '$lib/stores/toast.svelte';
@@ -76,6 +77,8 @@
 	// Sincronización con la plataforma Web (Neon PostgreSQL)
 	let sincronizandoWeb = $state(false);
 	let pendientesWebCount = $state(0);
+	// Motivo del fallo del feed incremental; `null` = feed funcionando.
+	let avisoFeedWeb = $state<string | null>(null);
 
 	// Modal de visualización e impresión de documentos digitalizados (Web)
 	let verDocsOpen = $state(false);
@@ -314,7 +317,7 @@
 	async function verificarPendientesWeb() {
 		if (!haySesion()) return;
 		try {
-			const res = await syncWebApi.consultarPendientes();
+			const res = await syncWebApi.consultarPendientes(undefined, undefined, sid());
 			if (res.ok) {
 				pendientesWebCount = res.count;
 			}
@@ -323,19 +326,27 @@
 		}
 	}
 
+	// «Sincronizar ahora»: mismo ciclo que el poller (feed incremental + cursor
+	// local). Si la web aún no expone /api/sync/events, cae al flujo clásico de
+	// pendientes (ver syncWebApi.sincronizarEventos).
 	async function sincronizarConWeb() {
 		if (!haySesion()) return;
 		sincronizandoWeb = true;
 		try {
-			const res = await syncWebApi.sincronizarReservas(sid());
+			const res = await ejecutarCicloSyncWeb(sid());
 			if (res.importadas > 0) {
 				toast.success(
-					`¡Sincronización exitosa! ${res.importadas} reserva(s) web importada(s) (${res.clientesReutilizados} clientes vinculados, ${res.clientesNuevos} nuevos).`
+					`¡Sincronización exitosa! ${res.importadas} reserva(s) web importada(s).` +
+						(res.actualizadas > 0 ? ` ${res.actualizadas} pago(s) actualizado(s).` : '')
 				);
 			} else if (res.errores.length > 0) {
 				toast.error(`Hubo problemas al sincronizar: ${res.errores.join(', ')}`);
+			} else if (res.actualizadas > 0) {
+				toast.info(`Tokens de pago actualizados en ${res.actualizadas} reserva(s) web.`);
+			} else if (avisoFeedWeb) {
+				toast.error('No se pudo consultar el feed de eventos de la web; ver el aviso en pantalla.');
 			} else {
-				toast.info('No hay reservas web pendientes por importar.');
+				toast.info('Todo al día: no hay reservas web nuevas.');
 			}
 			await Promise.all([cargar(), cargarProximas(), verificarPendientesWeb()]);
 		} catch (e) {
@@ -344,6 +355,19 @@
 			sincronizandoWeb = false;
 		}
 	}
+
+	// Las importaciones del poller de 30 s no deben dejar la tabla desfasada. Todo
+	// ciclo (del poller o del botón) pasa por aquí, así que este es también el
+	// único sitio que refleja el estado del feed: el aviso se limpia solo con un
+	// ciclo completo, nunca con uno caído.
+	onMount(() =>
+		suscribirCicloSyncWeb((res) => {
+			if (res.feedFallido) avisoFeedWeb = res.feedFallido;
+			else if (res.ok) avisoFeedWeb = null;
+			if (res.importadas > 0)
+				void Promise.all([cargar(), cargarProximas(), verificarPendientesWeb()]);
+		})
+	);
 
 	async function cargarProximas() {
 		if (!haySesion()) return;
@@ -364,6 +388,7 @@
 		//    corrían en secuencia (listas → clientes → autos → proximas) →
 		//    4 round-trips en paralelo en vez de 4 secuenciales.
 		await Promise.all([
+			verificarPendientesWeb(),
 			businessLists.ensure(sid()).catch(() => null),
 			clienteApi
 				.listar(sid())
@@ -569,7 +594,7 @@
 				class="relative inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold border border-primary/30 bg-primary/5 hover:bg-primary/10 text-primary transition-all disabled:opacity-60 cursor-pointer"
 				onclick={sincronizarConWeb}
 				disabled={sincronizandoWeb}
-				title="Sincronizar reservas pagadas desde la página Web"
+				title="Sincronizar ahora las reservas y tokens de pago de la página Web"
 			>
 				{#if sincronizandoWeb}
 					<svg
@@ -602,7 +627,7 @@
 							d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99"
 						/>
 					</svg>
-					<span>Sincronizar Web</span>
+					<span>Sincronizar ahora</span>
 					{#if pendientesWebCount > 0}
 						<span
 							class="inline-flex items-center justify-center px-1.5 py-0.5 text-[10px] font-black rounded-full bg-primary text-white animate-pulse"
@@ -627,6 +652,22 @@
 			</button>
 		</div>
 	</div>
+
+	<!-- Aviso persistente: el feed incremental falló y el mostrador está usando el
+	     flujo clásico de pendientes, que no informa de tokens renovados o vencidos.
+	     Sin esto, una Fase A rota pasaría inadvertida. -->
+	{#if avisoFeedWeb}
+		<div
+			class="rounded-lg bg-peligro/10 border border-peligro/30 px-4 py-3 text-sm text-peligro"
+			role="alert"
+		>
+			<p class="font-semibold">El feed de eventos de la web está fallando.</p>
+			<p class="mt-0.5">
+				Se está sincronizando con el flujo clásico de pendientes, que no avisa de tokens renovados o
+				vencidos. Detalle: {avisoFeedWeb}
+			</p>
+		</div>
+	{/if}
 
 	<!-- Próximas reservas -->
 	{#if proximas.length > 0}
