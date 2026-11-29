@@ -319,6 +319,11 @@ y `IntoParams` para tuplas de **≤15**. Cualquier SELECT largo debe partirse en
 (ver `repositories/renta.rs`: `SELECT_COLS_A` + `SELECT_COLS_B`) y los INSERT usar el macro
 `params!` (posiciónal, longitud libre).
 
+> **Sincronización Web → ERP (29-nov-2026):** la Fase B (feed incremental cada 30 s, cursor en
+> Firebird y token de garantía en `WEB_RESERVA_PAGO`) está implementada en el árbol de trabajo y
+> **sin commitear**. Traspaso completo en
+> [`HANDOFF_FASE_B_SYNC_WEB.md`](HANDOFF_FASE_B_SYNC_WEB.md) y resumen en §8.
+
 ---
 
 ## 2. Módulos implementados (5 pendientes → 5 completos)
@@ -1433,3 +1438,19 @@ abortada (os error 10053). Fix en el helper compartido `servidor_http` de `simit
   `TimedOut` sigue siendo el único panic legítimo.
 
 Validación: simit 14/14, 5 corridas consecutivas verdes, lib 80/80, y el CI del push en verde.
+
+---
+
+## 8. Sincronización Web → ERP — Fase B (29-nov-2026)
+
+La app consume el feed incremental de la web (`GET /api/sync/events`) cada 30 s y guarda en Firebird el
+cursor (`WEB_SYNC_CURSOR`) y el token de garantía de cada reserva web (`WEB_RESERVA_PAGO`, migración
+`0029`). El backend suma el servicio `services/sync_web.rs` (pago y cursor), su repositorio y los
+comandos `sync_web_*`; el frontend, `src/lib/api/syncWeb.ts` (feed, con respaldo al flujo clásico
+`?pending=true`), `src/lib/api/syncWebPoller.ts` (poller de 30 s, un solo ciclo en vuelo) y un banner de
+aviso en `/reservas` cuando el feed falla.
+
+**Estado: implementada y verde en local, pero SIN COMMITEAR** (8 archivos modificados + 6 nuevos sobre
+`main`) y con el Rust pendiente de compilar en esta sesión. Traspaso completo —decisiones,
+verificación, deuda y cómo probarlo— en
+[`HANDOFF_FASE_B_SYNC_WEB.md`](HANDOFF_FASE_B_SYNC_WEB.md).
