@@ -1,0 +1,190 @@
+//! sync_web_integration.rs — Puente Web/ERP (Fase B) contra una COPIA del
+//! `.fdb` de desarrollo (la BD real nunca se toca aquí).
+//!
+//! Cubre:
+//!   1. La migración 0029 crea `WEB_RESERVA_PAGO` y `WEB_SYNC_CURSOR`.
+//!   2. `guardar_pago` es un upsert por `ID_WEB`: repetir el evento refresca el
+//!      token sin duplicar la fila ni perder el `ID_RESERVA` local.
+//!   3. El cursor es persistente y rechaza revisiones negativas.
+//!   4. `guardar_pago` valida identificador/código vacíos.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use rsfbclient::{Execute, Queryable};
+use serial_test::serial;
+
+use dinamo_rent_lib::core::config::AppConfig;
+use dinamo_rent_lib::core::db::{create_pool, Pool};
+use dinamo_rent_lib::core::migrations::run_migrations;
+use dinamo_rent_lib::repositories::sync_web::{PagoWeb, SyncWebRepository};
+use dinamo_rent_lib::services::sync_web::SyncWebService;
+
+/// Borra el .fdb temporal al salir del scope (panic-safe).
+struct LimpiarTemporal(PathBuf);
+impl Drop for LimpiarTemporal {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Copia la BD de desarrollo a un archivo temporal y devuelve su pool migrado.
+fn pool_sobre_copia() -> (Pool, LimpiarTemporal) {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let src = manifest.join("../data/dinamo_rent_v3.fdb");
+    assert!(src.exists(), "BD de desarrollo no encontrada: {src:?}");
+    let tmp = std::env::temp_dir().join(format!(
+        "dinamo_rent_sync_web_{}.fdb",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::copy(&src, &tmp).expect("copiar .fdb a temporal");
+    let limpieza = LimpiarTemporal(tmp.clone());
+
+    let mut cfg = AppConfig::load(&manifest.join("../data"), &manifest.join("resources"), &manifest);
+    cfg.db_path = tmp;
+    let pool = create_pool(&Arc::new(cfg)).expect("pool embedded");
+    run_migrations(&pool, &manifest.join("migrations")).expect("migraciones sobre la copia");
+    (pool, limpieza)
+}
+
+fn pago(id_web: &str, id_reserva: Option<i64>, token: &str, estado: &str) -> PagoWeb {
+    PagoWeb {
+        id_web: id_web.into(),
+        codigo: "DIN-TEST-0001".into(),
+        id_reserva,
+        token: Some(token.into()),
+        token_status: Some(estado.into()),
+        token_valid_until: Some("2026-12-31T23:59:59.000Z".into()),
+        token_franchise: Some("VISA".into()),
+        card_brand: Some("Visa".into()),
+        card_last4: Some("4242".into()),
+        estado_web: Some("PAGADA".into()),
+    }
+}
+
+#[test]
+#[serial]
+fn migracion_0029_crea_tablas_del_puente() {
+    let (pool, _limpieza) = pool_sobre_copia();
+    let mut conn = pool.get().expect("conn");
+
+    let mut tabla = |nombre: &str| -> bool {
+        let r: Option<(i64,)> = conn
+            .query_first(
+                "SELECT COUNT(*) FROM RDB$RELATIONS WHERE RDB$RELATION_NAME = ?",
+                (nombre.to_string(),),
+            )
+            .expect("consulta catálogo");
+        r.map(|(c,)| c > 0).unwrap_or(false)
+    };
+    assert!(tabla("WEB_RESERVA_PAGO"), "falta WEB_RESERVA_PAGO");
+    assert!(tabla("WEB_SYNC_CURSOR"), "falta WEB_SYNC_CURSOR");
+
+    let version: Option<(i64,)> = conn
+        .query_first(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = '0029_sync_web_pago.sql'",
+            (),
+        )
+        .expect("contar versión");
+    assert_eq!(version.map(|(c,)| c).unwrap_or(0), 1);
+}
+
+#[test]
+#[serial]
+fn pago_upsert_por_id_web_conserva_id_reserva() {
+    let (pool, _limpieza) = pool_sobre_copia();
+    let mut conn = pool.get().expect("conn");
+    let id_web = "cmtest0000000000000000001";
+
+    // Primer evento: la reserva aún no existe en mostrador (sin ID local).
+    let guardado = SyncWebService::guardar_pago(&mut conn, pago(id_web, None, "tok-1", "OK"))
+        .expect("guardar pago inicial");
+    assert_eq!(guardado.id_web, id_web);
+
+    let leido = SyncWebRepository::obtener_pago(&mut conn, id_web)
+        .expect("obtener pago")
+        .expect("el pago debe existir");
+    assert_eq!(leido.token.as_deref(), Some("tok-1"));
+    assert_eq!(leido.id_reserva, None);
+
+    // Segundo evento (importación hecha): refresca token y fija el ID local.
+    SyncWebService::guardar_pago(
+        &mut conn,
+        pago(id_web, Some(987_654), "tok-2", "EXPIRADO"),
+    )
+    .expect("upsert del pago");
+
+    let leido = SyncWebRepository::obtener_pago(&mut conn, id_web)
+        .expect("obtener pago tras upsert")
+        .expect("el pago sigue existiendo");
+    assert_eq!(leido.token.as_deref(), Some("tok-2"));
+    assert_eq!(leido.token_status.as_deref(), Some("EXPIRADO"));
+    assert_eq!(leido.id_reserva, Some(987_654));
+    assert_eq!(leido.token_franchise.as_deref(), Some("VISA"));
+
+    // El upsert no duplica: sigue habiendo UNA fila para esa reserva web.
+    let n: Option<(i64,)> = conn
+        .query_first(
+            "SELECT COUNT(*) FROM WEB_RESERVA_PAGO WHERE ID_WEB = ?",
+            (id_web.to_string(),),
+        )
+        .expect("contar filas");
+    assert_eq!(n.map(|(c,)| c).unwrap_or(0), 1, "upsert sin duplicados");
+
+    // Validación: sin identificador no se escribe nada.
+    let err = SyncWebService::guardar_pago(&mut conn, pago("   ", None, "tok-3", "OK"))
+        .expect_err("id_web vacío debe rechazarse");
+    assert_eq!(err.to_payload().kind, "validation");
+
+    conn.execute(
+        "DELETE FROM WEB_RESERVA_PAGO WHERE ID_WEB = ?",
+        (id_web.to_string(),),
+    )
+    .expect("limpiar pago de prueba");
+}
+
+#[test]
+#[serial]
+fn cursor_local_persiste_y_rechaza_negativos() {
+    let (pool, _limpieza) = pool_sobre_copia();
+    let mut conn = pool.get().expect("conn");
+
+    // Sin fila: None = primera sincronización (el llamador fija la línea base).
+    assert_eq!(
+        SyncWebService::leer_cursor(&mut conn).expect("cursor inicial"),
+        None
+    );
+
+    SyncWebService::guardar_cursor(&mut conn, 41).expect("guardar cursor");
+    assert_eq!(
+        SyncWebService::leer_cursor(&mut conn).expect("leer cursor"),
+        Some(41)
+    );
+
+    // Upsert de la fila única: avanzar no duplica ni retrocede por accidente.
+    SyncWebService::guardar_cursor(&mut conn, 57).expect("avanzar cursor");
+    assert_eq!(
+        SyncWebService::leer_cursor(&mut conn).expect("leer cursor"),
+        Some(57)
+    );
+
+    let n: Option<(i64,)> =
+        conn.query_first("SELECT COUNT(*) FROM WEB_SYNC_CURSOR", ())
+            .expect("contar cursores");
+    assert_eq!(n.map(|(c,)| c).unwrap_or(0), 1, "una sola fila de cursor");
+
+    let err = SyncWebService::guardar_cursor(&mut conn, -5)
+        .expect_err("una revisión negativa debe rechazarse");
+    assert_eq!(err.to_payload().kind, "validation");
+    assert_eq!(
+        SyncWebService::leer_cursor(&mut conn).expect("cursor intacto"),
+        Some(57),
+        "un valor inválido no debe tocar el cursor"
+    );
+
+    conn.execute("DELETE FROM WEB_SYNC_CURSOR", ())
+        .expect("limpiar cursor de prueba");
+}

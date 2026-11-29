@@ -56,7 +56,8 @@
 //! 0018 columna CIUDAD de la empresa (setup inicial), 0019 flag COBRA_IVA por
 //! renta (IVA opcional por checkbox en lugar de automático), 0020 columna
 //! VALOR_GASOLINA de la renta (cargo por gasolina al entregar/recibir sin
-//! tanquear).
+//! tanquear), 0029 puente Web/ERP (token de pago por reserva web + cursor del
+//! feed incremental /api/sync/events).
 //!
 //! # Instalación en equipo limpio (sin el repo)
 //!
@@ -194,6 +195,10 @@ pub const MIGRACIONES_EMBEDIDAS: &[(&str, &str)] = &[
     (
         "0028_reserva_costo_lavado.sql",
         include_str!("../../migrations/0028_reserva_costo_lavado.sql"),
+    ),
+    (
+        "0029_sync_web_pago.sql",
+        include_str!("../../migrations/0029_sync_web_pago.sql"),
     ),
 ];
 

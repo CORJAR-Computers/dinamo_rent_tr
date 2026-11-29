@@ -1,0 +1,83 @@
+//! commands/sync_web.rs — Puente Web/ERP (Fase B)
+//!
+//! Token de pago por reserva web y cursor del feed incremental. La descarga
+//! del feed la hace el frontend (está detrás de NAT: la web no puede empujar);
+//! aquí solo se valida y se persiste en Firebird.
+
+use tauri::State;
+
+use crate::core::error::ErrorPayload;
+use crate::repositories::sync_web::PagoWeb;
+use crate::services::sync_web::SyncWebService;
+use crate::services::AppState;
+
+use super::{conn, require_session};
+
+type Cmd<T> = Result<T, ErrorPayload>;
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncWebConfig {
+    pub url: String,
+    pub token: String,
+}
+
+/// Configuración de sincronización web leída desde `[web_sync]` en `config.ini`.
+#[tauri::command]
+pub fn sync_web_obtener_config(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Cmd<SyncWebConfig> {
+    require_session(&state, &session_id)?;
+    Ok(SyncWebConfig {
+        url: state.config.web_sync_url.clone(),
+        token: state.config.web_sync_token.clone(),
+    })
+}
+
+/// Guarda (upsert) el token de pago de una reserva web.
+#[tauri::command]
+pub fn sync_web_guardar_pago(
+    state: State<'_, AppState>,
+    session_id: String,
+    pago: PagoWeb,
+) -> Cmd<PagoWeb> {
+    require_session(&state, &session_id)?;
+    let mut c = conn(&state)?;
+    SyncWebService::guardar_pago(&mut c, pago).map_err(|e| e.to_payload())
+}
+
+/// Pago guardado de una reserva web (None = nunca se importó).
+#[tauri::command]
+pub fn sync_web_obtener_pago(
+    state: State<'_, AppState>,
+    session_id: String,
+    id_web: String,
+) -> Cmd<Option<PagoWeb>> {
+    require_session(&state, &session_id)?;
+    let mut c = conn(&state)?;
+    SyncWebService::obtener_pago(&mut c, &id_web).map_err(|e| e.to_payload())
+}
+
+/// Cursor local del feed de eventos (None = sin sincronizar nunca).
+#[tauri::command]
+pub fn sync_web_leer_cursor(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Cmd<Option<i64>> {
+    require_session(&state, &session_id)?;
+    let mut c = conn(&state)?;
+    SyncWebService::leer_cursor(&mut c).map_err(|e| e.to_payload())
+}
+
+/// Guarda el cursor tras aplicar un lote de eventos.
+#[tauri::command]
+pub fn sync_web_guardar_cursor(
+    state: State<'_, AppState>,
+    session_id: String,
+    revision: i64,
+) -> Cmd<i64> {
+    require_session(&state, &session_id)?;
+    let mut c = conn(&state)?;
+    SyncWebService::guardar_cursor(&mut c, revision).map_err(|e| e.to_payload())
+}

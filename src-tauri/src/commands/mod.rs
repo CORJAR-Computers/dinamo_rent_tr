@@ -18,6 +18,7 @@ pub mod pii;
 pub mod renta;
 pub mod reserva;
 pub mod simit;
+pub mod sync_web;
 pub mod usuario;
 
 use crate::core::error::{AppError, ErrorPayload};

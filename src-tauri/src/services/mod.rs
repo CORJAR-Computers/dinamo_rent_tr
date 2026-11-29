@@ -17,6 +17,7 @@ pub mod reserva;
 pub mod rotacion;
 pub mod session_cleanup;
 pub mod simit;
+pub mod sync_web;
 pub mod usuario;
 
 pub use auth::AppState;
