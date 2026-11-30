@@ -51,6 +51,8 @@ interface OpcionesBackend {
 	acksPendientes?: AckPendienteWeb[];
 	/** El ACK no responde: solo se rechaza cuando el AbortSignal lo corta. */
 	ackCuelga?: boolean;
+	/** Firebird se niega a anular (p. ej. contrato ya completado). */
+	cancelarFalla?: boolean;
 }
 
 function respuesta(cuerpo: unknown): Response {
@@ -158,6 +160,9 @@ function montarBackend(lotes: LoteFeed[], opciones: OpcionesBackend = {}): Backe
 	tauri.register('listar_clientes', () => []);
 	tauri.register('crear_cliente', () => ({ cliente: { id: 7 } }));
 	tauri.register('cancelar_reserva', (args: any) => {
+		if (opciones.cancelarFalla) {
+			throw new Error('No se puede cancelar una reserva ya completada.');
+		}
 		backend.canceladas.push(args.id as number);
 		return { reserva: { id: args.id, estado: 'Cancelada' }, cancelada: true };
 	});
@@ -783,6 +788,35 @@ describe('feed — cancelaciones en la web', () => {
 		expect(resultado.canceladas).toBe(0);
 		expect(resultado.errores).toEqual([]);
 		expect(backend.canceladas).toEqual([]);
+		expect(backend.creadas).toHaveLength(0);
+	});
+});
+
+describe('feed — cancelación que Firebird no puede aplicar', () => {
+	it('deja el error visible y el espejo en CANCELADA, sin importar la reserva', async () => {
+		const backend = montarBackend(
+			[
+				{
+					nextSince: 12,
+					reservations: [reservaWeb({ status: 'CANCELADA', syncRevision: 12 })]
+				}
+			],
+			{
+				cursorInicial: 10,
+				reservasLocales: [{ id: 42, observaciones: MARCA_ORIGEN }],
+				cancelarFalla: true
+			}
+		);
+
+		const resultado = await syncWebApi.sincronizarEventos('s-cancelada-completada');
+
+		expect(resultado.ok).toBe(false);
+		expect(resultado.canceladas).toBe(0);
+		expect(backend.canceladas).toEqual([]);
+		expect(resultado.errores[0]).toContain('WEB-ABC123');
+		expect(resultado.errores[0]).toContain('no se pudo anular');
+		// El cursor ya avanzó: la única constancia es el espejo del pago.
+		expect(backend.pagos.get('web-1')?.estadoWeb).toBe('CANCELADA');
 		expect(backend.creadas).toHaveLength(0);
 	});
 });

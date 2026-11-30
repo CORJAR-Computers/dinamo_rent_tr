@@ -156,6 +156,22 @@ async function getSyncConfig(sessionId?: string): Promise<{ url: string; token: 
 	};
 }
 
+/**
+ * Deja en el espejo (`WEB_RESERVA_PAGO`) el estado que trae la web aunque la
+ * anulación local falle. El espejo es la única constancia de que la web ya
+ * canceló: cuando Firebird se niega (contrato completado), el evento no se
+ * reintenta —el cursor ya avanzó— y el operador necesita verlo para resolverlo
+ * a mano.
+ */
+async function guardarEspejoCancelada(sessionId: string, webR: WebReservation): Promise<void> {
+	try {
+		const pago = await syncWebApi.obtenerPago(sessionId, webR.id);
+		await syncWebApi.guardarPago(sessionId, pagoDeReserva(webR, pago?.idReserva ?? null));
+	} catch {
+		// Es una ayuda de diagnóstico: no puede tumbar el ciclo.
+	}
+}
+
 /** Proyecta el pago de la web al registro que se persiste en Firebird. */
 function pagoDeReserva(webR: WebReservation, idReserva: number | null): PagoWeb {
 	return {
@@ -949,6 +965,9 @@ export const syncWebApi = {
 						resultado.errores.push(
 							`${webR.code}: no se pudo anular en el mostrador (${(err as Error).message})`
 						);
+						// El evento no se reintenta (el cursor avanza): el espejo queda en
+						// CANCELADA para que la cancelación no se pierda en silencio.
+						await guardarEspejoCancelada(sessionId, webR);
 					}
 					continue;
 				}
