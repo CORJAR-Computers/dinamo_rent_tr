@@ -83,6 +83,41 @@ impl PagoWeb {
     }
 }
 
+/// Cancelación web que el mostrador no pudo aplicar (fila de `auditoria`).
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CancelacionWebNoAplicada {
+    /// Reserva local (Firebird) que la web pidió anular.
+    pub id_reserva: i64,
+    /// Código legible de la reserva en la web.
+    pub codigo: String,
+    /// Por qué no se anuló (renta activa, rechazo del mostrador…).
+    pub motivo: String,
+    /// Cuándo se decidió no tocarla (timestamp de la bitácora).
+    pub fecha: String,
+}
+
+/// Acción de `auditoria` con la que se anota una cancelación no aplicada.
+pub const ACCION_CANCELACION_NO_APLICADA: &str = "CANCELACION WEB NO APLICADA";
+
+/// Lee `reserva=<id> web=<código> motivo=<texto>`; lo que no encaje se descarta.
+fn cancelacion_desde_bitacora(mensaje: &str, fecha: &str) -> Option<CancelacionWebNoAplicada> {
+    let resto = mensaje.trim().strip_prefix("reserva=")?;
+    let (id, resto) = resto.split_once(" web=")?;
+    let (codigo, motivo) = resto.split_once(" motivo=")?;
+    let id_reserva: i64 = id.trim().parse().ok()?;
+    let motivo = motivo.trim();
+    if id_reserva <= 0 || motivo.is_empty() {
+        return None;
+    }
+    Some(CancelacionWebNoAplicada {
+        id_reserva,
+        codigo: codigo.trim().to_string(),
+        motivo: motivo.to_string(),
+        fecha: fecha.trim().to_string(),
+    })
+}
+
 /// ACK de importación que no llegó a la web (una fila por reserva web).
 ///
 /// Se reintenta al inicio de cada ciclo: sin esta cola, un primer envío
@@ -188,6 +223,32 @@ impl SyncWebRepository {
         );
         let filas: Vec<PagoWebRow> = conn.query(&sql, ())?;
         Ok(filas.into_iter().map(PagoWeb::from_row).collect())
+    }
+
+    /// Cancelaciones web que el mostrador NO pudo aplicar, de la más reciente a
+    /// la más vieja.
+    ///
+    /// No viven en `WEB_RESERVA_PAGO`: el espejo solo guarda el estado final, no
+    /// por qué se decidió no tocar la reserva. La fila de `auditoria` sí, así
+    /// que esto la relee para que el operador la vea en la pantalla de reservas
+    /// en lugar de tener que buscarla en la bitácora.
+    pub fn cancelaciones_no_aplicadas(
+        conn: &mut PooledConnection,
+        limite: i64,
+    ) -> Result<Vec<CancelacionWebNoAplicada>, AppError> {
+        let limite = limite.clamp(1, 50);
+        let sql = format!(
+            "SELECT FIRST {limite} CAST(mensaje AS VARCHAR(2000)), CAST(fecha AS VARCHAR(30)) \
+             FROM auditoria WHERE accion = ? ORDER BY fecha DESC, id DESC"
+        );
+        let filas: Vec<(Option<String>, String)> =
+            conn.query(&sql, (ACCION_CANCELACION_NO_APLICADA.to_string(),))?;
+        Ok(filas
+            .into_iter()
+            .filter_map(|(mensaje, fecha)| {
+                cancelacion_desde_bitacora(mensaje.as_deref().unwrap_or_default(), &fecha)
+            })
+            .collect())
     }
 
     /// Última revisión aplicada del feed (None = nunca se ha sincronizado).

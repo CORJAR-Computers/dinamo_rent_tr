@@ -118,6 +118,19 @@ export interface PagoWeb {
 }
 
 /**
+ * Cancelación web que el mostrador no pudo aplicar (fila de `auditoria`).
+ *
+ * El espejo del pago solo guarda el estado final: la reserva sigue viva y el
+ * motivo de no haberla anulado únicamente está aquí.
+ */
+export interface CancelacionWebNoAplicada {
+	idReserva: number;
+	codigo: string;
+	motivo: string;
+	fecha: string;
+}
+
+/**
  * ACK de importación que no llegó a la web (fila de `WEB_SYNC_ACK_PENDIENTE`).
  *
  * Se persiste para reintentarlo al inicio del ciclo siguiente aunque la reserva
@@ -787,6 +800,13 @@ export const syncWebApi = {
 	 * La tabla de reservas lo usa para decir si la garantía es cobrable.
 	 */
 	listarPagos: (sessionId: string) => invokeCmd<PagoWeb[]>('sync_web_listar_pagos', { sessionId }),
+
+	/** Cancelaciones web que no se pudieron aplicar (de la bitácora). */
+	cancelacionesNoAplicadas: (sessionId: string, limite?: number) =>
+		invokeCmd<CancelacionWebNoAplicada[]>('sync_web_cancelaciones_no_aplicadas', {
+			sessionId,
+			limite
+		}),
 
 	/** Quita de la cola un ACK ya confirmado por la web. */
 	borrarAckPendiente: (sessionId: string, idWeb: string) =>

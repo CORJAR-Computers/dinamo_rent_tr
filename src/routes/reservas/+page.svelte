@@ -12,6 +12,7 @@
 		type Auto,
 		type BusinessLists,
 		type PagoWeb,
+		type CancelacionWebNoAplicada,
 		ESTADO_WEB_CANCELADA_CON_RENTA
 	} from '$lib/api';
 	import { ejecutarCicloSyncWeb, suscribirCicloSyncWeb } from '$lib/api/syncWebPoller';
@@ -43,6 +44,9 @@
 	// Token de garantía de cada reserva web, por `idReserva` local. Sin esto el
 	// operador no sabe si el cobro es posible antes de prometerlo.
 	let pagosWeb = $state<Record<number, PagoWeb>>({});
+	// Cancelaciones web que el mostrador no pudo aplicar (renta activa, rechazo):
+	// solo están en la bitácora, así que se muestran aquí o no se ven.
+	let cancelacionesWeb = $state<CancelacionWebNoAplicada[]>([]);
 	// TAREA 3.2 (Bloque 3 — Performance): `lists` se sirve desde el store
 	// global `businessLists` (cache TTL 5 min, invalidable).
 	const lists = $derived<BusinessLists | null>(businessLists.lists);
@@ -311,7 +315,8 @@
 				reservaApi.listar(sid(), busqueda.trim() || undefined, estadoFiltro || undefined),
 				// El vínculo con la web va en paralelo: si falla, la tabla se pinta
 				// igual y solo la columna de garantía queda vacía.
-				cargarPagosWeb()
+				cargarPagosWeb(),
+				cargarCancelacionesWeb()
 			]);
 			reservas = filas;
 		} catch (e) {
@@ -333,6 +338,21 @@
 			pagosWeb = indexado;
 		} catch {
 			pagosWeb = {};
+		}
+	}
+
+	/**
+	 * Cancelaciones web que el mostrador no aplicó (renta activa o rechazo).
+	 *
+	 * El espejo del pago dice `CANCELADA`, pero la reserva sigue viva: sin este
+	 * listado el operador solo lo sabría si lee el toast del ciclo.
+	 */
+	async function cargarCancelacionesWeb() {
+		if (!haySesion()) return;
+		try {
+			cancelacionesWeb = await syncWebApi.cancelacionesNoAplicadas(sid(), 20);
+		} catch {
+			cancelacionesWeb = [];
 		}
 	}
 
@@ -763,6 +783,39 @@
 			<p class="mt-0.5">
 				Se está sincronizando con el flujo clásico de pendientes, que no avisa de tokens renovados o
 				vencidos. Detalle: {avisoFeedWeb}
+			</p>
+		</div>
+	{/if}
+
+	<!-- Cancelaciones web sin aplicar: la web anuló la reserva pero el mostrador no
+	     (renta activa o rechazo), así que la reserva sigue viva. Es el único sitio
+	     donde ese caso se ve sin entrar a /auditoria. -->
+	{#if cancelacionesWeb.length > 0}
+		<div class="rounded-xl border border-alerta/30 bg-alerta/5 px-4 py-3">
+			<div class="flex items-center gap-2 mb-2">
+				<span class="w-2 h-2 rounded-full bg-alerta"></span>
+				<h3 class="text-xs font-bold uppercase tracking-wider text-alerta">
+					Cancelaciones web sin aplicar ({cancelacionesWeb.length})
+				</h3>
+			</div>
+			<ul class="space-y-1.5">
+				{#each cancelacionesWeb as c}
+					<li class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs">
+						<span
+							class="font-bold text-primary tabular-nums"
+							title="Reserva local que la web pidió anular"
+						>
+							#{String(c.idReserva).padStart(4, '0')}
+						</span>
+						<span class="text-text-secondary">{c.codigo}</span>
+						<span class="text-alerta">· {c.motivo}</span>
+						<span class="text-text-secondary/70 ms-auto tabular-nums">{c.fecha.slice(0, 16)}</span>
+					</li>
+				{/each}
+			</ul>
+			<p class="mt-2 text-[11px] text-text-secondary">
+				La web canceló estas reservas y el mostrador no las anuló: revísalas a mano antes de
+				entregar o cobrar el vehículo.
 			</p>
 		</div>
 	{/if}

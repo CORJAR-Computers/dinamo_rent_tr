@@ -20,7 +20,7 @@ use dinamo_rent_lib::core::config::AppConfig;
 use dinamo_rent_lib::core::db::{create_pool, Pool};
 use dinamo_rent_lib::core::migrations::run_migrations;
 use dinamo_rent_lib::repositories::sync_web::{
-    AckPendiente, PagoWeb, SyncWebRepository, MAX_INTENTOS_ACK,
+    AckPendiente, PagoWeb, SyncWebRepository, ACCION_CANCELACION_NO_APLICADA, MAX_INTENTOS_ACK,
 };
 use dinamo_rent_lib::services::sync_web::SyncWebService;
 
@@ -128,6 +128,58 @@ fn listar_pagos_devuelve_los_vinculos_con_su_token() {
         .find(|p| p.id_web == "cmtest0000000000000000003")
         .expect("el pago sin reserva debe aparecer");
     assert_eq!(segundo.id_reserva, None);
+}
+
+#[test]
+#[serial]
+fn cancelaciones_no_aplicadas_se_leen_de_la_bitacora() {
+    use dinamo_rent_lib::core::audit::log_audit;
+
+    let (pool, _limpieza) = pool_sobre_copia();
+    let mut conn = pool.get().expect("conn");
+
+    // Una anulación aplicada y una que no: solo la segunda debe salir en el panel.
+    log_audit(
+        &mut conn,
+        "sync-web",
+        "CANCELAR RESERVA (WEB)",
+        "reserva=11 web=DIN-2026-0001",
+        "web",
+    )
+    .expect("bitácora: anulada");
+    log_audit(
+        &mut conn,
+        "sync-web",
+        ACCION_CANCELACION_NO_APLICADA,
+        "reserva=987654 web=DIN-2026-0002 motivo=renta activa en el mostrador",
+        "web",
+    )
+    .expect("bitácora: no aplicada");
+    // Una fila con otro formato no debe romper el listado ni colarse como si lo fuera.
+    log_audit(
+        &mut conn,
+        "sync-web",
+        ACCION_CANCELACION_NO_APLICADA,
+        "texto libre de una versión anterior",
+        "web",
+    )
+    .expect("bitácora: fuera de formato");
+
+    let filas = SyncWebService::cancelaciones_no_aplicadas(&mut conn, 20).expect("listar");
+    let fila = filas
+        .iter()
+        .find(|c| c.id_reserva == 987_654)
+        .expect("la cancelación no aplicada debe aparecer");
+    assert_eq!(fila.codigo, "DIN-2026-0002");
+    assert_eq!(fila.motivo, "renta activa en el mostrador");
+    assert!(
+        !fila.fecha.is_empty(),
+        "la hora de la decisión viaja al mostrador"
+    );
+    assert!(
+        !filas.iter().any(|c| c.id_reserva == 11),
+        "una anulación aplicada no es una cancelación pendiente"
+    );
 }
 
 #[test]

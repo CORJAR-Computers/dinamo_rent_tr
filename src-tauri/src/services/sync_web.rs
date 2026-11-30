@@ -6,7 +6,9 @@
 
 use crate::core::error::AppError;
 use crate::core::PooledConnection;
-use crate::repositories::sync_web::{AckPendiente, PagoWeb, SyncWebRepository};
+use crate::repositories::sync_web::{
+    AckPendiente, CancelacionWebNoAplicada, PagoWeb, SyncWebRepository,
+};
 
 pub struct SyncWebService;
 
@@ -66,6 +68,14 @@ impl SyncWebService {
     /// Vínculos web con su token, para la tabla del mostrador.
     pub fn listar_pagos(conn: &mut PooledConnection) -> Result<Vec<PagoWeb>, AppError> {
         SyncWebRepository::listar_pagos(conn)
+    }
+
+    /// Cancelaciones web que no se pudieron aplicar (leídas de la bitácora).
+    pub fn cancelaciones_no_aplicadas(
+        conn: &mut PooledConnection,
+        limite: i64,
+    ) -> Result<Vec<CancelacionWebNoAplicada>, AppError> {
+        SyncWebRepository::cancelaciones_no_aplicadas(conn, limite)
     }
 
     /// Anota (upsert) un ACK que no llegó a la web para reintentarlo luego.

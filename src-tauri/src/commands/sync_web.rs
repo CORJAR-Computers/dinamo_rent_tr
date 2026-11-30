@@ -7,7 +7,7 @@
 use tauri::State;
 
 use crate::core::error::ErrorPayload;
-use crate::repositories::sync_web::{AckPendiente, PagoWeb};
+use crate::repositories::sync_web::{AckPendiente, CancelacionWebNoAplicada, PagoWeb};
 use crate::services::sync_web::SyncWebService;
 use crate::services::AppState;
 
@@ -100,6 +100,19 @@ pub fn sync_web_listar_pagos(state: State<'_, AppState>, session_id: String) -> 
     require_session(&state, &session_id)?;
     let mut c = conn(&state)?;
     SyncWebService::listar_pagos(&mut c).map_err(|e| e.to_payload())
+}
+
+/// Cancelaciones web que no se pudieron aplicar, para la pantalla de reservas.
+#[tauri::command]
+pub fn sync_web_cancelaciones_no_aplicadas(
+    state: State<'_, AppState>,
+    session_id: String,
+    limite: Option<i64>,
+) -> Cmd<Vec<CancelacionWebNoAplicada>> {
+    require_session(&state, &session_id)?;
+    let mut c = conn(&state)?;
+    SyncWebService::cancelaciones_no_aplicadas(&mut c, limite.unwrap_or(20))
+        .map_err(|e| e.to_payload())
 }
 
 /// Deja en la bitácora (`auditoria`) el resultado de una cancelación web.
