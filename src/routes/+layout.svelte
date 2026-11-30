@@ -3,19 +3,19 @@
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
-	import { session } from '$lib/stores/session.svelte';
-	import { empresa } from '$lib/stores/empresa.svelte';
-	import { app } from '$lib/stores/app.svelte';
-	import { initErrorHandler } from '$lib/utils/errorHandler';
-	import { authApi } from '$lib/api';
-	import { iniciarPollerSyncWeb, detenerPollerSyncWeb } from '$lib/api/syncWebPoller';
-	import { validarSesion } from '$lib/utils/guards';
-	import Toast from '$lib/components/Toast.svelte';
-	import Icon from '$lib/components/Icon.svelte';
-	import AtajosModal, { esAtajoAyuda } from '$lib/components/AtajosModal.svelte';
-	import PaletaComandos, { esAtajoPaleta } from '$lib/components/PaletaComandos.svelte';
-	import ConfirmarCierre from '$lib/components/ConfirmarCierre.svelte';
-	import UpdateDisponible from '$lib/components/UpdateDisponible.svelte';
+	import { session } from '#lib/stores/session.svelte.ts';
+	import { empresa } from '#lib/stores/empresa.svelte.ts';
+	import { app } from '#lib/stores/app.svelte.ts';
+	import { initErrorHandler } from '#lib/utils/errorHandler.ts';
+	import { authApi } from '#lib/api.ts';
+	import { iniciarPollerSyncWeb, detenerPollerSyncWeb } from '#lib/api/syncWebPoller.ts';
+	import { validarSesion } from '#lib/utils/guards.ts';
+	import Toast from '#lib/components/Toast.svelte';
+	import Icon from '#lib/components/Icon.svelte';
+	import AtajosModal, { esAtajoAyuda } from '#lib/components/AtajosModal.svelte';
+	import PaletaComandos, { esAtajoPaleta } from '#lib/components/PaletaComandos.svelte';
+	import ConfirmarCierre from '#lib/components/ConfirmarCierre.svelte';
+	import UpdateDisponible from '#lib/components/UpdateDisponible.svelte';
 
 	// Props de SvelteKit (snippet de la página hija)
 	let { children } = $props();

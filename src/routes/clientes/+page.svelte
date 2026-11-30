@@ -6,19 +6,19 @@
 		type Cliente,
 		type ClienteConPii,
 		type BusinessLists
-	} from '$lib/api';
-	import { sid, session } from '$lib/stores/session.svelte';
-	import { businessLists } from '$lib/stores/business.svelte';
-	import { toast } from '$lib/stores/toast.svelte';
-	import { formatDate } from '$lib/utils/format';
-	import { guardSesion, haySesion, tieneRol } from '$lib/utils/guards';
-	import DataTable from '$lib/components/DataTable.svelte';
-	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
-	import StatusBadge from '$lib/components/StatusBadge.svelte';
-	import PiiKeyDialog from '$lib/components/PiiKeyDialog.svelte';
-	import Icon from '$lib/components/Icon.svelte';
-	import ClienteFormModal from '$lib/components/ClienteFormModal.svelte';
-	import { useDebouncedEffect } from '$lib/utils/debounce.svelte';
+	} from '#lib/api.ts';
+	import { sid, session } from '#lib/stores/session.svelte.ts';
+	import { businessLists } from '#lib/stores/business.svelte.ts';
+	import { toast } from '#lib/stores/toast.svelte.ts';
+	import { formatDate } from '#lib/utils/format.ts';
+	import { guardSesion, haySesion, tieneRol } from '#lib/utils/guards.ts';
+	import DataTable from '#lib/components/DataTable.svelte';
+	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
+	import StatusBadge from '#lib/components/StatusBadge.svelte';
+	import PiiKeyDialog from '#lib/components/PiiKeyDialog.svelte';
+	import Icon from '#lib/components/Icon.svelte';
+	import ClienteFormModal from '#lib/components/ClienteFormModal.svelte';
+	import { useDebouncedEffect } from '#lib/utils/debounce.svelte.ts';
 
 	// sid() viene del store (reemplaza `const sid = () => session.token ?? ''`). Ver TAREA E3.
 

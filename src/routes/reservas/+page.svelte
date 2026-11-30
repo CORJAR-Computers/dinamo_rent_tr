@@ -14,25 +14,25 @@
 		type PagoWeb,
 		type CancelacionWebNoAplicada,
 		ESTADO_WEB_CANCELADA_CON_RENTA
-	} from '$lib/api';
-	import { ejecutarCicloSyncWeb, suscribirCicloSyncWeb } from '$lib/api/syncWebPoller';
-	import { session } from '$lib/stores/session.svelte';
-	import { businessLists } from '$lib/stores/business.svelte';
-	import { toast } from '$lib/stores/toast.svelte';
-	import { formatCOP, formatDate, formatLocalDateISO } from '$lib/utils/format';
-	import { calcularDiasHoras } from '$lib/utils/calcularDiasHoras';
-	import { guardSesion, haySesion } from '$lib/utils/guards';
-	import DataTable from '$lib/components/DataTable.svelte';
-	import Modal from '$lib/components/Modal.svelte';
-	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
-	import FormField from '$lib/components/FormField.svelte';
-	import SearchSelect, { type SearchSelectOpcion } from '$lib/components/SearchSelect.svelte';
-	import ClienteFormModal from '$lib/components/ClienteFormModal.svelte';
-	import DocumentosDigitalizadosModal from '$lib/components/DocumentosDigitalizadosModal.svelte';
-	import OrdenReserva from '$lib/components/reports/OrdenReserva.svelte';
-	import AvisoImpresion from '$lib/components/AvisoImpresion.svelte';
-	import Icon from '$lib/components/Icon.svelte';
-	import { imprimirDocumento } from '$lib/utils/imprimir';
+	} from '#lib/api.ts';
+	import { ejecutarCicloSyncWeb, suscribirCicloSyncWeb } from '#lib/api/syncWebPoller.ts';
+	import { session } from '#lib/stores/session.svelte.ts';
+	import { businessLists } from '#lib/stores/business.svelte.ts';
+	import { toast } from '#lib/stores/toast.svelte.ts';
+	import { formatCOP, formatDate, formatLocalDateISO } from '#lib/utils/format.ts';
+	import { calcularDiasHoras } from '#lib/utils/calcularDiasHoras.ts';
+	import { guardSesion, haySesion } from '#lib/utils/guards.ts';
+	import DataTable from '#lib/components/DataTable.svelte';
+	import Modal from '#lib/components/Modal.svelte';
+	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
+	import FormField from '#lib/components/FormField.svelte';
+	import SearchSelect, { type SearchSelectOpcion } from '#lib/components/SearchSelect.svelte';
+	import ClienteFormModal from '#lib/components/ClienteFormModal.svelte';
+	import DocumentosDigitalizadosModal from '#lib/components/DocumentosDigitalizadosModal.svelte';
+	import OrdenReserva from '#lib/components/reports/OrdenReserva.svelte';
+	import AvisoImpresion from '#lib/components/AvisoImpresion.svelte';
+	import Icon from '#lib/components/Icon.svelte';
+	import { imprimirDocumento } from '#lib/utils/imprimir.ts';
 	import { goto } from '$app/navigation';
 
 	const sid = () => session.token ?? '';

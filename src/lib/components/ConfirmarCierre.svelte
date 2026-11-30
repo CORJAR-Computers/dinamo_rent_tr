@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-	import { appApi, invokeCmd } from '$lib/api';
+	import { appApi, invokeCmd } from '#lib/api.ts';
 	import Modal from './Modal.svelte';
 
 	// Diálogo de confirmación al pulsar la X de la ventana. El backend

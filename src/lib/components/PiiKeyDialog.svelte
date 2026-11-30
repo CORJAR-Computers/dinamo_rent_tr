@@ -1,9 +1,9 @@
 <script lang="ts">
 	// PiiKeyDialog.svelte — Configura db_encryption_key y verifica la
 	// desencriptación de los datos legacy Fernet de la tabla clientes.
-	import { piiApi, ApiError, type PiiAnalisis } from '$lib/api';
-	import { session } from '$lib/stores/session.svelte';
-	import { toast } from '$lib/stores/toast.svelte';
+	import { piiApi, ApiError, type PiiAnalisis } from '#lib/api.ts';
+	import { session } from '#lib/stores/session.svelte.ts';
+	import { toast } from '#lib/stores/toast.svelte.ts';
 	import Modal from './Modal.svelte';
 	import Icon from './Icon.svelte';
 

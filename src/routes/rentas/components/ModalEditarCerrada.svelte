@@ -1,8 +1,8 @@
 <script lang="ts">
-	import Modal from '$lib/components/Modal.svelte';
-	import FormField from '$lib/components/FormField.svelte';
-	import { formatCOP } from '$lib/utils/format';
-	import type { RentaCierreEditDatos, Renta } from '$lib/api';
+	import Modal from '#lib/components/Modal.svelte';
+	import FormField from '#lib/components/FormField.svelte';
+	import { formatCOP } from '#lib/utils/format.ts';
+	import type { RentaCierreEditDatos, Renta } from '#lib/api.ts';
 
 	interface Props {
 		open: boolean;

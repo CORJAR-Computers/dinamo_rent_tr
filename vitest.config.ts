@@ -4,12 +4,11 @@ import { fileURLToPath } from 'node:url';
 
 // Configuración de tests de frontend (Vitest + Testing Library).
 // Se usa el plugin svelte (sin sveltekit) porque los tests montan componentes
-// de forma aislada; el alias $lib y el mock de Tauri los resuelve el setup.
+// de forma aislada; los alias y el mock de Tauri los resuelve el setup.
 export default defineConfig({
 	plugins: [svelte()],
 	resolve: {
 		alias: {
-			$lib: fileURLToPath(new URL('./src/lib', import.meta.url)),
 			// El runtime de SvelteKit no existe en jsdom; las páginas que usen
 			// `goto` (login) resuelven contra este stub.
 			'$app/navigation': fileURLToPath(

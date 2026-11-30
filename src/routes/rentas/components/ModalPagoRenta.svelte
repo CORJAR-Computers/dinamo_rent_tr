@@ -1,7 +1,7 @@
 <script lang="ts">
-	import Modal from '$lib/components/Modal.svelte';
-	import FormField from '$lib/components/FormField.svelte';
-	import type { PagoDatos } from '$lib/api';
+	import Modal from '#lib/components/Modal.svelte';
+	import FormField from '#lib/components/FormField.svelte';
+	import type { PagoDatos } from '#lib/api.ts';
 
 	interface Props {
 		open: boolean;

@@ -8,7 +8,7 @@ import { afterEach, vi } from 'vitest';
 import { cleanup } from '@testing-library/svelte';
 // TAREA 3.2 (Bloque 3 — Performance): reset del cache global de BusinessLists
 // entre tests para que cada test vea el `LISTS` que registra en su beforeEach.
-import { businessLists } from '$lib/stores/business.svelte';
+import { businessLists } from '#lib/stores/business.svelte.ts';
 
 // jsdom 30 no expone localStorage en este entorno (sessionStorage sí).
 // El store de sesión usa `localStorage` como global; aportamos un shim en

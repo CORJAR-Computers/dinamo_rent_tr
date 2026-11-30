@@ -22,7 +22,7 @@
 //   }
 
 import { goto } from '$app/navigation';
-import { session } from '$lib/stores/session.svelte';
+import { session } from '#lib/stores/session.svelte.ts';
 
 /**
  * Valida la sesión contra el backend (session.validate). Si no es válida,

@@ -2,10 +2,10 @@
 	import { onMount } from 'svelte';
 	import Modal from './Modal.svelte';
 	import Icon from './Icon.svelte';
-	import { syncWebApi } from '$lib/api';
-	import { empresa } from '$lib/stores/empresa.svelte';
-	import { sid } from '$lib/stores/session.svelte';
-	import { imprimirDocumento } from '$lib/utils/imprimir';
+	import { syncWebApi } from '#lib/api.ts';
+	import { empresa } from '#lib/stores/empresa.svelte.ts';
+	import { sid } from '#lib/stores/session.svelte.ts';
+	import { imprimirDocumento } from '#lib/utils/imprimir.ts';
 
 	interface Props {
 		open: boolean;

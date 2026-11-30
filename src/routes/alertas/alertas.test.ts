@@ -2,8 +2,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 import { tauri } from '../../test/tauri';
-import { session } from '$lib/stores/session.svelte';
-import type { AlertaVencimiento, AlertaKm, Renta, Comparendo } from '$lib/api';
+import { session } from '#lib/stores/session.svelte.ts';
+import type { AlertaVencimiento, AlertaKm, Renta, Comparendo } from '#lib/api.ts';
 import AlertasPage from './+page.svelte';
 
 function setSesion() {

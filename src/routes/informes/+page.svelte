@@ -6,13 +6,13 @@
 		type InformeMensual,
 		type UtilidadVehiculo,
 		type BusinessLists
-	} from '$lib/api';
-	import { session } from '$lib/stores/session.svelte';
-	import { toast } from '$lib/stores/toast.svelte';
-	import { formatCOP, formatDate, formatLocalDateISO } from '$lib/utils/format';
-	import { guardRole, guardSesion, haySesion, tieneRol } from '$lib/utils/guards';
-	import { construirLibroInforme } from '$lib/utils/informeExcel';
-	import { imprimirDocumento } from '$lib/utils/imprimir';
+	} from '#lib/api.ts';
+	import { session } from '#lib/stores/session.svelte.ts';
+	import { toast } from '#lib/stores/toast.svelte.ts';
+	import { formatCOP, formatDate, formatLocalDateISO } from '#lib/utils/format.ts';
+	import { guardRole, guardSesion, haySesion, tieneRol } from '#lib/utils/guards.ts';
+	import { construirLibroInforme } from '#lib/utils/informeExcel.ts';
+	import { imprimirDocumento } from '#lib/utils/imprimir.ts';
 
 	const sid = () => session.token ?? '';
 
