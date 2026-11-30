@@ -7,6 +7,8 @@
 //!      token sin duplicar la fila ni perder el `ID_RESERVA` local.
 //!   3. El cursor es persistente y rechaza revisiones negativas.
 //!   4. `guardar_pago` valida identificador/código vacíos.
+//!   5. La cola `WEB_SYNC_ACK_PENDIENTE` (migración 0030) persiste el ACK que
+//!      no llegó, es un upsert por `ID_WEB` y se vacía al confirmarse.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -17,7 +19,7 @@ use serial_test::serial;
 use dinamo_rent_lib::core::config::AppConfig;
 use dinamo_rent_lib::core::db::{create_pool, Pool};
 use dinamo_rent_lib::core::migrations::run_migrations;
-use dinamo_rent_lib::repositories::sync_web::{PagoWeb, SyncWebRepository};
+use dinamo_rent_lib::repositories::sync_web::{AckPendiente, PagoWeb, SyncWebRepository};
 use dinamo_rent_lib::services::sync_web::SyncWebService;
 
 /// Borra el .fdb temporal al salir del scope (panic-safe).
@@ -144,6 +146,99 @@ fn pago_upsert_por_id_web_conserva_id_reserva() {
         (id_web.to_string(),),
     )
     .expect("limpiar pago de prueba");
+}
+
+#[test]
+#[serial]
+fn migracion_0030_crea_la_cola_de_ack() {
+    let (pool, _limpieza) = pool_sobre_copia();
+    let mut conn = pool.get().expect("conn");
+
+    let tabla: Option<(i64,)> = conn
+        .query_first(
+            "SELECT COUNT(*) FROM RDB$RELATIONS WHERE RDB$RELATION_NAME = ?",
+            ("WEB_SYNC_ACK_PENDIENTE".to_string(),),
+        )
+        .expect("consulta catálogo");
+    assert!(tabla.map(|(c,)| c > 0).unwrap_or(false), "falta la cola de ACK");
+
+    let version: Option<(i64,)> = conn
+        .query_first(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = '0030_web_sync_ack.sql'",
+            (),
+        )
+        .expect("contar versión");
+    assert_eq!(version.map(|(c,)| c).unwrap_or(0), 1);
+}
+
+#[test]
+#[serial]
+fn cola_de_ack_es_upsert_y_se_vacia_al_confirmarse() {
+    let (pool, _limpieza) = pool_sobre_copia();
+    let mut conn = pool.get().expect("conn");
+    let id_web = "cmtest0000000000000000002";
+
+    let cola = SyncWebService::listar_acks_pendientes(&mut conn).expect("cola inicial");
+    assert!(cola.is_empty(), "la migración deja la cola vacía");
+
+    let ack = AckPendiente {
+        id_web: id_web.into(),
+        codigo: "DIN-TEST-0002".into(),
+        id_reserva: 987_654,
+        id_cliente: Some(77),
+        intentos: 1,
+        ultimo_error: Some("HTTP 503".into()),
+    };
+    SyncWebService::guardar_ack_pendiente(&mut conn, ack).expect("encolar ACK");
+
+    // Segundo fallo del mismo ACK: actualiza la fila, no la duplica.
+    	let reintento = AckPendiente {
+		id_web: id_web.into(),
+		codigo: "DIN-TEST-0002".into(),
+		id_reserva: 987_654,
+		id_cliente: Some(77),
+		intentos: 2,
+		ultimo_error: Some("timeout".into()),
+	};
+    SyncWebService::guardar_ack_pendiente(&mut conn, reintento).expect("reencolar ACK");
+
+    let cola = SyncWebService::listar_acks_pendientes(&mut conn).expect("leer cola");
+    assert_eq!(cola.len(), 1, "una sola fila por reserva web");
+    assert_eq!(cola[0].id_reserva, 987_654);
+    assert_eq!(cola[0].id_cliente, Some(77));
+    assert_eq!(cola[0].intentos, 2);
+    assert_eq!(cola[0].ultimo_error.as_deref(), Some("timeout"));
+
+    // Validaciones: sin reserva web o sin reserva local no se escribe nada.
+    let sin_web = AckPendiente {
+        id_web: "   ".into(),
+        id_reserva: 1,
+        ..Default::default()
+    };
+    assert_eq!(
+        SyncWebService::guardar_ack_pendiente(&mut conn, sin_web)
+            .expect_err("id_web vacío")
+            .to_payload()
+            .kind,
+        "validation"
+    );
+    let sin_local = AckPendiente {
+        id_web: "cmtest0000000000000000003".into(),
+        id_reserva: 0,
+        ..Default::default()
+    };
+    assert_eq!(
+        SyncWebService::guardar_ack_pendiente(&mut conn, sin_local)
+            .expect_err("id_reserva inválido")
+            .to_payload()
+            .kind,
+        "validation"
+    );
+
+    SyncWebService::borrar_ack_pendiente(&mut conn, id_web).expect("borrar ACK confirmado");
+    assert!(SyncWebService::listar_acks_pendientes(&mut conn)
+        .expect("cola vacía")
+        .is_empty());
 }
 
 #[test]

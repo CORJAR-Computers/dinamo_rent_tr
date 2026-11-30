@@ -6,7 +6,7 @@
 
 use crate::core::error::AppError;
 use crate::core::PooledConnection;
-use crate::repositories::sync_web::{PagoWeb, SyncWebRepository};
+use crate::repositories::sync_web::{AckPendiente, PagoWeb, SyncWebRepository};
 
 pub struct SyncWebService;
 
@@ -61,6 +61,53 @@ impl SyncWebService {
         id_web: &str,
     ) -> Result<Option<PagoWeb>, AppError> {
         SyncWebRepository::obtener_pago(conn, id_web.trim())
+    }
+
+    /// Anota (upsert) un ACK que no llegó a la web para reintentarlo luego.
+    pub fn guardar_ack_pendiente(
+        conn: &mut PooledConnection,
+        ack: AckPendiente,
+    ) -> Result<AckPendiente, AppError> {
+        let id_web = ack.id_web.trim();
+        if id_web.is_empty() {
+            return Err(AppError::Validation(
+                "El ACK pendiente no trae la reserva web.".into(),
+            ));
+        }
+        if ack.id_reserva <= 0 {
+            return Err(AppError::Validation(
+                "El ACK pendiente no trae una reserva local válida.".into(),
+            ));
+        }
+
+        let limpio = AckPendiente {
+            id_web: id_web.chars().take(64).collect(),
+            codigo: ack.codigo.trim().chars().take(32).collect(),
+            id_reserva: ack.id_reserva,
+            id_cliente: ack.id_cliente.filter(|id| *id > 0),
+            intentos: ack.intentos.max(0),
+            ultimo_error: texto(&ack.ultimo_error, 255),
+        };
+        SyncWebRepository::guardar_ack_pendiente(conn, &limpio)?;
+        Ok(limpio)
+    }
+
+    /// ACK pendientes de confirmar, del más antiguo al más reciente.
+    pub fn listar_acks_pendientes(
+        conn: &mut PooledConnection,
+    ) -> Result<Vec<AckPendiente>, AppError> {
+        SyncWebRepository::listar_acks_pendientes(conn)
+    }
+
+    /// Quita de la cola un ACK ya confirmado.
+    pub fn borrar_ack_pendiente(conn: &mut PooledConnection, id_web: &str) -> Result<(), AppError> {
+        let id_web = id_web.trim();
+        if id_web.is_empty() {
+            return Err(AppError::Validation(
+                "Falta la reserva web cuyo ACK hay que borrar.".into(),
+            ));
+        }
+        SyncWebRepository::borrar_ack_pendiente(conn, id_web)
     }
 
     /// Cursor local del feed (None = primera sincronización: el llamador fija

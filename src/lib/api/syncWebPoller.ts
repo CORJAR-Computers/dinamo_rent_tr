@@ -16,6 +16,7 @@ export const INTERVALO_POLLER_MS = 30_000;
 type Oyente = (resultado: SyncCicloResult) => void;
 
 let timer: ReturnType<typeof setInterval> | null = null;
+let startupTimer: ReturnType<typeof setTimeout> | null = null;
 let enCurso: Promise<SyncCicloResult> | null = null;
 const oyentes = new Set<Oyente>();
 
@@ -85,11 +86,18 @@ export function iniciarPollerSyncWeb(obtenerSesion: () => string | null): void {
 
 	timer = setInterval(tick, INTERVALO_POLLER_MS);
 	// Primer ciclo poco después del arranque de sesión, sin esperar 30 s.
-	setTimeout(tick, 2_000);
+	startupTimer = setTimeout(() => {
+		startupTimer = null;
+		tick();
+	}, 2_000);
 }
 
 /** Detiene el poller (se conserva el cursor en Firebird). */
 export function detenerPollerSyncWeb(): void {
+	if (startupTimer !== null) {
+		clearTimeout(startupTimer);
+		startupTimer = null;
+	}
 	if (timer !== null) {
 		clearInterval(timer);
 		timer = null;
