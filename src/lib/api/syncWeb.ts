@@ -170,6 +170,32 @@ async function getSyncConfig(sessionId?: string): Promise<{ url: string; token: 
 export const ESTADO_WEB_CANCELADA_CON_RENTA = 'CANCELADA_PENDIENTE_REVISION';
 
 /**
+ * Anota en la bitácora una cancelación web que NO se pudo aplicar.
+ *
+ * El espejo del pago queda en CANCELADA, pero no dice por qué la reserva local
+ * sigue viva ni cuándo se decidió no tocarla; sin esta fila el caso solo se
+ * puede adivinar.
+ *
+ * Un fallo al escribir no tumba el ciclo: se suma a `errores`.
+ */
+async function anotarCancelacionNoAplicada(
+	sessionId: string,
+	idLocal: number,
+	codigoWeb: string,
+	motivo: string,
+	errores: string[]
+): Promise<void> {
+	try {
+		await syncWebApi.registrarCancelacionWeb(sessionId, idLocal, codigoWeb, motivo);
+	} catch (err) {
+		errores.push(
+			`${codigoWeb}: la reserva ${idLocal} quedó sin anular (${motivo}) y no se pudo ` +
+				`registrar en la bitácora (${(err as Error).message})`
+		);
+	}
+}
+
+/**
  * ¿La reserva local tiene una renta en curso?
  *
  * Se consultan las rentas activas (`estado = Activa/Activo`) y se cruza por
@@ -681,12 +707,23 @@ export const syncWebApi = {
 		invokeCmd<AckPendienteWeb>('sync_web_guardar_ack_pendiente', { sessionId, ack }),
 
 	/**
-	 * Deja en la bitácora (`auditoria`) una cancelación aplicada desde la web.
-	 * El ciclo anula reservas sin que nadie lo pida: sin esta fila el cambio no
-	 * aparecería en auditoría.
+	 * Deja en la bitácora (`auditoria`) el resultado de una cancelación web.
+	 * Sin `motivo` la anulación se aplicó; con `motivo`, la reserva quedó como
+	 * estaba (renta activa, rechazo del mostrador) y esa decisión también debe
+	 * poder reconstruirse: el espejo solo guarda el estado final.
 	 */
-	registrarCancelacionWeb: (sessionId: string, idReserva: number, codigo: string) =>
-		invokeCmd<void>('sync_web_registrar_cancelacion', { sessionId, idReserva, codigo }),
+	registrarCancelacionWeb: (
+		sessionId: string,
+		idReserva: number,
+		codigo: string,
+		motivo?: string
+	) =>
+		invokeCmd<void>('sync_web_registrar_cancelacion', {
+			sessionId,
+			idReserva,
+			codigo,
+			motivo
+		}),
 
 	/** Quita de la cola un ACK ya confirmado por la web. */
 	borrarAckPendiente: (sessionId: string, idWeb: string) =>
@@ -1038,9 +1075,10 @@ export const syncWebApi = {
 					// La web anuló la reserva: en vez de importarla, se anula la local.
 					// No se envía ACK: no hay contrato en Firebird que confirmar y el
 					// ACK fijaría `synced`/`desktopRef` de una reserva que no se importó.
+					let idLocal: number | null = null;
 					try {
 						const pago = await syncWebApi.obtenerPago(sessionId, webR.id);
-						const idLocal = await idReservaLocalDeWeb(sessionId, webR, pago?.idReserva ?? null);
+						idLocal = await idReservaLocalDeWeb(sessionId, webR, pago?.idReserva ?? null);
 						// Nunca se importó: no hay nada que anular en el mostrador.
 						if (!idLocal) continue;
 						// Con una renta en curso la reserva no se toca: anularla dejaría al
@@ -1056,6 +1094,13 @@ export const syncWebApi = {
 								...pagoDeReserva(webR, idLocal),
 								estadoWeb: ESTADO_WEB_CANCELADA_CON_RENTA
 							});
+							await anotarCancelacionNoAplicada(
+								sessionId,
+								idLocal,
+								webR.code,
+								'renta activa en el mostrador',
+								resultado.errores
+							);
 							continue;
 						}
 						// `cancelar_reserva` es idempotente y se niega a tocar una reserva
@@ -1072,15 +1117,38 @@ export const syncWebApi = {
 									`${webR.code}: se anuló la reserva ${idLocal} pero no se pudo registrar en la bitácora (${(err as Error).message})`
 								);
 							}
+						} else {
+							// El mostrador devolvió la reserva sin cambiarla (p. ej. ya completada):
+							// el espejo diría CANCELADA con la reserva todavía viva.
+							resultado.errores.push(
+								`${webR.code}: el mostrador no anuló la reserva ${idLocal}; revisa su estado`
+							);
+							await anotarCancelacionNoAplicada(
+								sessionId,
+								idLocal,
+								webR.code,
+								'el mostrador devolvió la reserva sin anular',
+								resultado.errores
+							);
 						}
 						await syncWebApi.guardarPago(sessionId, pagoDeReserva(webR, idLocal));
 					} catch (err) {
 						resultado.ok = false;
-						resultado.errores.push(
-							`${webR.code}: no se pudo anular en el mostrador (${(err as Error).message})`
-						);
-						// El evento no se reintenta (el cursor avanza): el espejo queda en
-						// CANCELADA para que la cancelación no se pierda en silencio.
+						// El mensaje del puente puede venir como «Error: …»; en la bitácora
+						// solo estorba.
+						const detalle = (err as Error).message.replace(/^Error:\s*/, '');
+						resultado.errores.push(`${webR.code}: no se pudo anular en el mostrador (${detalle})`);
+						// El evento no se reintenta (el cursor avanza): además del espejo en
+						// CANCELADA, la bitácora guarda por qué no se aplicó.
+						if (idLocal) {
+							await anotarCancelacionNoAplicada(
+								sessionId,
+								idLocal,
+								webR.code,
+								`no se pudo anular en el mostrador: ${detalle}`,
+								resultado.errores
+							);
+						}
 						await guardarEspejoCancelada(sessionId, webR);
 					}
 					continue;

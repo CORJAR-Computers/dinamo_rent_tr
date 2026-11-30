@@ -94,17 +94,19 @@ pub fn sync_web_borrar_ack_pendiente(
     SyncWebService::borrar_ack_pendiente(&mut c, &id_web).map_err(|e| e.to_payload())
 }
 
-/// Deja en la bitácora (`auditoria`) una cancelación aplicada desde la web.
+/// Deja en la bitácora (`auditoria`) el resultado de una cancelación web.
 ///
-/// El ciclo anula reservas locales sin que nadie lo pida: sin esta fila el
-/// cambio no aparecería en auditoría y no habría forma de reconstruir qué
-/// reserva se anuló, por qué código web y a qué hora.
+/// Sin `motivo` la anulación se aplicó. Con `motivo`, la reserva local quedó
+/// como estaba (renta activa, rechazo de Firebird) y esa decisión también hay
+/// que poder reconstruir: el espejo del pago solo guarda el estado final, no
+/// por qué no se tocó la reserva ni cuándo.
 #[tauri::command]
 pub fn sync_web_registrar_cancelacion(
     state: State<'_, AppState>,
     session_id: String,
     id_reserva: i64,
     codigo: String,
+    motivo: Option<String>,
 ) -> Cmd<()> {
     require_session(&state, &session_id)?;
     let codigo = codigo.trim();
@@ -114,15 +116,23 @@ pub fn sync_web_registrar_cancelacion(
         )
         .to_payload());
     }
+    // Un mensaje de error nunca debe decidir el tamaño de la fila de auditoría.
+    let motivo: Option<String> = motivo
+        .map(|m| m.trim().chars().take(300).collect::<String>())
+        .filter(|m| !m.is_empty());
+    let (accion, mensaje) = match motivo {
+        Some(m) => (
+            "CANCELACION WEB NO APLICADA",
+            format!("reserva={id_reserva} web={codigo} motivo={m}"),
+        ),
+        None => (
+            "CANCELAR RESERVA (WEB)",
+            format!("reserva={id_reserva} web={codigo}"),
+        ),
+    };
     let mut c = conn(&state)?;
-    crate::core::audit::log_audit(
-        &mut c,
-        "sync-web",
-        "CANCELAR RESERVA (WEB)",
-        &format!("reserva={id_reserva} web={codigo}"),
-        "web",
-    )
-    .map_err(|e| e.to_payload())
+    crate::core::audit::log_audit(&mut c, "sync-web", accion, &mensaje, "web")
+        .map_err(|e| e.to_payload())
 }
 
 /// Cursor local del feed de eventos (None = sin sincronizar nunca).

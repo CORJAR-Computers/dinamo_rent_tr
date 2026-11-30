@@ -36,7 +36,7 @@ interface BackendFalso {
 	/** Ids locales que el ERP anuló por cancelación en la web. */
 	canceladas: number[];
 	/** Filas que el ciclo dejó en la bitácora (`auditoria`). */
-	bitacoraCancelaciones: { idReserva: number; codigo: string }[];
+	bitacoraCancelaciones: { idReserva: number; codigo: string; motivo?: string }[];
 	pedidos: number[];
 	cursorGuardado: number[];
 	listados: number;
@@ -173,7 +173,8 @@ function montarBackend(lotes: LoteFeed[], opciones: OpcionesBackend = {}): Backe
 	tauri.register('sync_web_registrar_cancelacion', (args: any) => {
 		backend.bitacoraCancelaciones.push({
 			idReserva: args.idReserva as number,
-			codigo: args.codigo as string
+			codigo: args.codigo as string,
+			motivo: args.motivo as string | undefined
 		});
 		return null;
 	});
@@ -840,6 +841,14 @@ describe('feed — cancelación que Firebird no puede aplicar', () => {
 		expect(backend.canceladas).toEqual([]);
 		expect(resultado.errores[0]).toContain('WEB-ABC123');
 		expect(resultado.errores[0]).toContain('no se pudo anular');
+		// La bitácora guarda la reserva y el motivo: el espejo solo dice CANCELADA.
+		expect(backend.bitacoraCancelaciones).toEqual([
+			{
+				idReserva: 42,
+				codigo: 'WEB-ABC123',
+				motivo: 'no se pudo anular en el mostrador: No se puede cancelar una reserva ya completada.'
+			}
+		]);
 		// El cursor ya avanzó: la única constancia es el espejo del pago.
 		expect(backend.pagos.get('web-1')?.estadoWeb).toBe('CANCELADA');
 		expect(backend.creadas).toHaveLength(0);
@@ -939,7 +948,9 @@ describe('feed — cancelación web con renta en curso en el mostrador', () => {
 		expect(resultado.requierenRevision).toBe(1);
 		expect(backend.canceladas).toEqual([]);
 		expect(backend.creadas).toHaveLength(0);
-		expect(backend.bitacoraCancelaciones).toHaveLength(0);
+		expect(backend.bitacoraCancelaciones).toEqual([
+			{ idReserva: 42, codigo: 'WEB-ABC123', motivo: 'renta activa en el mostrador' }
+		]);
 		expect(resultado.errores[0]).toContain('renta activa');
 		expect(resultado.errores[0]).toContain('pendiente de revisión');
 		// La señal queda persistida junto al vínculo, no solo en el ciclo.
