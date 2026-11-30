@@ -1,0 +1,270 @@
+// src/lib/api/syncWeb.test.ts — Tests del feed incremental y del backfill inicial
+//
+// Regresión cubierta: el histórico de la web solo trae `desktopRef` legacy
+// (`DESK-######`, anterior al ACK `RES-FB-*`). La primera pasada guardaba
+// `WEB_RESERVA_PAGO.id_reserva = NULL` y el primer evento nuevo de esa misma
+// reserva creaba una reserva duplicada en Firebird.
+import { describe, expect, it, vi } from 'vitest';
+import { tauri } from '../../test/tauri';
+import { syncWebApi, type PagoWeb, type WebReservation } from './syncWeb';
+
+const URL_FEED = 'http://web.test/api/sync';
+const MARCA_ORIGEN =
+	'[ORIGEN: WEB - WEB-ABC123]\nPago: PAGADA ONLINE Place to Pay (VISA •••• 4242)';
+
+interface ReservaLocalFalsa {
+	id: number;
+	observaciones: string | null;
+}
+
+interface LoteFeed {
+	nextSince: number;
+	reservations: WebReservation[];
+}
+
+interface BackendFalso {
+	reservasLocales: ReservaLocalFalsa[];
+	pagos: Map<string, PagoWeb>;
+	creadas: { id: number }[];
+	pedidos: number[];
+	cursorGuardado: number[];
+	fetch: ReturnType<typeof vi.fn>;
+}
+
+function respuesta(cuerpo: unknown): Response {
+	return {
+		ok: true,
+		status: 200,
+		text: async () => JSON.stringify(cuerpo)
+	} as unknown as Response;
+}
+
+function reservaWeb(extra: Partial<WebReservation> = {}): WebReservation {
+	return {
+		id: 'web-1',
+		code: 'WEB-ABC123',
+		status: 'CONFIRMADA',
+		totalAmount: 450000,
+		blockingAmount: 500000,
+		days: 3,
+		pickupDate: '2026-11-01',
+		returnDate: '2026-11-04',
+		pickupTime: '10:00',
+		returnTime: '10:00',
+		pickupLocation: 'Aeropuerto',
+		returnLocation: 'Aeropuerto',
+		insurancePlan: 'TOTAL',
+		synced: true,
+		desktopRef: 'DESK-000137',
+		syncRevision: 10,
+		customer: {
+			id: 'cli-1',
+			docNumber: '1020304050',
+			docType: 'CC',
+			fullName: 'Ana Perez',
+			names: 'Ana',
+			lastnames: 'Perez',
+			email: 'ana@example.com',
+			phone: '3001234567',
+			hotel: null,
+			license: null,
+			desktopId: null
+		},
+		vehicle: { id: 'veh-1', name: 'SUV', plate: 'ABC123', image: 'suv.jpg' },
+		payment: {
+			status: 'APROBADO',
+			cardBrand: 'VISA',
+			cardLast4: '4242',
+			token: 'tk-1',
+			tokenStatus: 'OK',
+			tokenValidUntil: '2026-11-30',
+			tokenFranchise: 'visa'
+		},
+		...extra
+	};
+}
+
+/** Backend Tauri/Firebird falso + feed HTTP falso para un ciclo de sincronización. */
+function montarBackend(
+	lotes: LoteFeed[],
+	opciones: { cursorInicial?: number | null; reservasLocales?: ReservaLocalFalsa[] } = {}
+): BackendFalso {
+	let cursor = opciones.cursorInicial ?? null;
+	let indiceLote = 0;
+	const backend: BackendFalso = {
+		reservasLocales: opciones.reservasLocales ?? [],
+		pagos: new Map(),
+		creadas: [],
+		pedidos: [],
+		cursorGuardado: [],
+		fetch: vi.fn()
+	};
+
+	tauri.register('sync_web_obtener_config', () => ({ url: URL_FEED, token: 'tok-test' }));
+	tauri.register('sync_web_leer_cursor', () => cursor);
+	tauri.register('sync_web_guardar_cursor', (args: any) => {
+		cursor = args.revision as number;
+		backend.cursorGuardado.push(cursor);
+		return cursor;
+	});
+	tauri.register('sync_web_obtener_pago', (args: any) => backend.pagos.get(args.idWeb) ?? null);
+	tauri.register('sync_web_guardar_pago', (args: any) => {
+		backend.pagos.set(args.pago.idWeb, args.pago);
+		return args.pago;
+	});
+	tauri.register('listar_reservas', () => backend.reservasLocales);
+	tauri.register('listar_clientes', () => []);
+	tauri.register('crear_cliente', () => ({ cliente: { id: 7 } }));
+	tauri.register('crear_reserva', (args: any) => {
+		const observaciones = String(args?.datos?.observaciones ?? '');
+		// Simula un fallo de Firebird solo para la reserva marcada como rota.
+		if (observaciones.includes('WEB-FALLA')) throw new Error('Firebird no disponible');
+		const reserva = { id: 900 + backend.creadas.length, observaciones };
+		backend.creadas.push(reserva);
+		backend.reservasLocales.push(reserva);
+		return reserva;
+	});
+
+	backend.fetch = vi.fn(async (url: string) => {
+		const texto = String(url);
+		if (!texto.includes('/events')) return respuesta({ ok: true });
+		const since = Number(new URL(texto).searchParams.get('since') ?? 0);
+		backend.pedidos.push(since);
+		const lote = lotes[Math.min(indiceLote, lotes.length - 1)];
+		indiceLote++;
+		return respuesta({
+			ok: true,
+			since: cursor ?? 0,
+			nextSince: lote.nextSince,
+			hasMore: false,
+			count: lote.reservations.length,
+			reservations: lote.reservations
+		});
+	});
+	vi.stubGlobal('fetch', backend.fetch);
+
+	return backend;
+}
+
+describe('backfill de la primera pasada (desktopRef legacy DESK-*)', () => {
+	it('vincula la reserva histórica por su marca de origen y no la duplica al llegar un evento nuevo', async () => {
+		const backend = montarBackend(
+			[
+				{ nextSince: 10, reservations: [reservaWeb()] },
+				{ nextSince: 11, reservations: [reservaWeb({ synced: false, syncRevision: 11 })] }
+			],
+			{ reservasLocales: [{ id: 42, observaciones: MARCA_ORIGEN }] }
+		);
+
+		const primera = await syncWebApi.sincronizarEventos('s-backfill');
+
+		expect(primera.ok).toBe(true);
+		expect(primera.importadas).toBe(0);
+		expect(primera.cursor).toBe(10);
+		expect(backend.creadas).toHaveLength(0);
+		// El token se respalda con la reserva local real, no con id nulo.
+		expect(backend.pagos.get('web-1')?.idReserva).toBe(42);
+
+		const segundo = await syncWebApi.sincronizarEventos('s-backfill');
+
+		expect(segundo.ok).toBe(true);
+		expect(segundo.importadas).toBe(0);
+		expect(segundo.cursor).toBe(11);
+		expect(backend.creadas).toHaveLength(0);
+		expect(backend.pagos.get('web-1')?.idReserva).toBe(42);
+	});
+
+	it('repara una fila de pago con id_reserva nulo escrita por la versión anterior', async () => {
+		const backend = montarBackend(
+			[{ nextSince: 6, reservations: [reservaWeb({ synced: false, syncRevision: 6 })] }],
+			{ cursorInicial: 5, reservasLocales: [{ id: 42, observaciones: MARCA_ORIGEN }] }
+		);
+		backend.pagos.set('web-1', {
+			idWeb: 'web-1',
+			codigo: 'WEB-ABC123',
+			idReserva: null,
+			token: 'tk-1',
+			tokenStatus: 'OK',
+			tokenValidUntil: '2026-11-30',
+			tokenFranchise: 'visa',
+			cardBrand: 'VISA',
+			cardLast4: '4242',
+			estadoWeb: 'CONFIRMADA'
+		});
+
+		const resultado = await syncWebApi.sincronizarEventos('s-reparacion');
+
+		expect(resultado.ok).toBe(true);
+		expect(resultado.importadas).toBe(0);
+		expect(backend.creadas).toHaveLength(0);
+		expect(backend.pagos.get('web-1')?.idReserva).toBe(42);
+	});
+
+	it('salta el evento que falla y avanza el cursor para no repetir el lote en cada ciclo', async () => {
+		const backend = montarBackend([
+			{
+				nextSince: 4,
+				reservations: [
+					reservaWeb({
+						id: 'web-falla',
+						code: 'WEB-FALLA',
+						synced: false,
+						syncRevision: 3,
+						desktopRef: null
+					}),
+					reservaWeb({
+						id: 'web-ok',
+						code: 'WEB-OK',
+						synced: false,
+						syncRevision: 4,
+						desktopRef: null
+					})
+				]
+			},
+			{ nextSince: 4, reservations: [] }
+		]);
+
+		const primera = await syncWebApi.sincronizarEventos('s-fallo');
+
+		expect(primera.ok).toBe(false);
+		expect(primera.errores).toHaveLength(1);
+		expect(primera.errores[0]).toContain('WEB-FALLA');
+		// El evento roto no impide importar el resto del mismo lote.
+		expect(primera.importadas).toBe(1);
+		expect(primera.cursor).toBe(4);
+		expect(backend.cursorGuardado).toEqual([4]);
+
+		await syncWebApi.sincronizarEventos('s-fallo');
+
+		// El siguiente ciclo pide desde la revisión alcanzada, no desde 0:
+		// el histórico no se repite mientras el fallo persiste.
+		expect(backend.pedidos).toEqual([0, 4]);
+	});
+
+	it('reconstruye el índice en cada ciclo: un pago perdido no duplica la reserva', async () => {
+		const backend = montarBackend([
+			{
+				nextSince: 2,
+				reservations: [
+					reservaWeb({
+						id: 'web-nueva',
+						code: 'WEB-NUEVA',
+						synced: false,
+						syncRevision: 2,
+						desktopRef: null
+					})
+				]
+			}
+		]);
+
+		await syncWebApi.sincronizarEventos('s-indice');
+		expect(backend.creadas).toHaveLength(1);
+
+		// El guardado del pago se perdió: el evento vuelve sin `idReserva` y solo
+		// la marca de origen puede vincularlo con la reserva ya creada.
+		backend.pagos.clear();
+		await syncWebApi.sincronizarEventos('s-indice');
+
+		expect(backend.creadas).toHaveLength(1);
+	});
+});

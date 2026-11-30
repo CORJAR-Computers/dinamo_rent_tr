@@ -177,6 +177,53 @@ function idReservaDesdeDesktopRef(desktopRef?: string | null): number | null {
 	return Number.isInteger(n) && n > 0 ? n : null;
 }
 
+/** Marca de origen que `importarReserva` deja en las observaciones de la reserva local. */
+const MARCA_ORIGEN_WEB = /\[ORIGEN: WEB - ([^\]]+)\]/i;
+
+/**
+ * Índice `código web → id de reserva local` construido desde la marca de
+ * origen. Vive un solo ciclo: la primera pasada revisa cientos de históricos y
+ * un listado por evento sería inviable, pero reutilizarlo entre ciclos lo
+ * dejaría sin las reservas creadas por el anterior.
+ */
+let indiceOrigenWeb: { sessionId: string; ids: Map<string, number> } | null = null;
+
+async function indiceOrigenWebDe(sessionId: string): Promise<Map<string, number>> {
+	if (indiceOrigenWeb?.sessionId === sessionId) return indiceOrigenWeb.ids;
+
+	const ids = new Map<string, number>();
+	for (const reserva of await reservaApi.listar(sessionId)) {
+		const marca = MARCA_ORIGEN_WEB.exec(reserva.observaciones ?? '');
+		if (marca) ids.set(marca[1].trim().toUpperCase(), reserva.id);
+	}
+	indiceOrigenWeb = { sessionId, ids };
+	return ids;
+}
+
+/** Descarta el índice al empezar cada ciclo de sincronización. */
+function olvidarIndiceOrigenWeb(): void {
+	indiceOrigenWeb = null;
+}
+
+/**
+ * Reserva local que corresponde a una reserva web.
+ *
+ * Primero el `desktopRef` moderno (`RES-FB-<id>`, el ACK de Fase B). El
+ * histórico aún arrastra el `desktopRef` legacy `DESK-######`, donde el único
+ * vínculo fiable es la marca `[ORIGEN: WEB - <code>]`. Sin este respaldo la
+ * primera pasada guardaba `WEB_RESERVA_PAGO.id_reserva = NULL` y el primer
+ * evento posterior creaba una reserva duplicada.
+ */
+async function idReservaLocalDeWeb(
+	sessionId: string,
+	webR: WebReservation
+): Promise<number | null> {
+	const porRef = idReservaDesdeDesktopRef(webR.desktopRef);
+	if (porRef) return porRef;
+	const ids = await indiceOrigenWebDe(sessionId);
+	return ids.get(webR.code.trim().toUpperCase()) ?? null;
+}
+
 export const syncWebApi = {
 	/**
 	 * Consulta cuántas reservas web están pendientes de importar en mostrador
@@ -290,9 +337,13 @@ export const syncWebApi = {
 		webR: WebReservation
 	): Promise<{ importada: boolean; idReserva: number }> => {
 		const pagoExistente = await syncWebApi.obtenerPago(sessionId, webR.id);
-		if (pagoExistente?.idReserva) {
-			await syncWebApi.guardarPago(sessionId, pagoDeReserva(webR, pagoExistente.idReserva));
-			return { importada: false, idReserva: pagoExistente.idReserva };
+		// `idReserva` nulo (fila escrita por la primera pasada antigua) o pago
+		// ausente con reserva local ya creada: se resuelve por la marca de origen
+		// para no duplicar la reserva.
+		const idYaImportada = pagoExistente?.idReserva ?? (await idReservaLocalDeWeb(sessionId, webR));
+		if (idYaImportada) {
+			await syncWebApi.guardarPago(sessionId, pagoDeReserva(webR, idYaImportada));
+			return { importada: false, idReserva: idYaImportada };
 		}
 
 		// ── PASO 1: Deduplicación estricta de cliente en Firebird ──
@@ -357,6 +408,12 @@ export const syncWebApi = {
 			estado: 'Confirmada',
 			observaciones: obs
 		});
+
+		// La reserva recién creada ya tiene marca de origen: se anota en el índice
+		// del ciclo para que el evento no la cree otra vez si el pago no se guarda.
+		if (indiceOrigenWeb?.sessionId === sessionId) {
+			indiceOrigenWeb.ids.set(webR.code.trim().toUpperCase(), reservaCreada.id);
+		}
 
 		// ── PASO 3: Persistir el token de garantía (Fase B) ──
 		await syncWebApi.guardarPago(sessionId, pagoDeReserva(webR, reservaCreada.id));
@@ -437,6 +494,7 @@ export const syncWebApi = {
 
 		try {
 			await getSyncConfig(sessionId);
+			olvidarIndiceOrigenWeb();
 			const pendientesRes = await syncWebApi.consultarPendientes(customUrl, customToken);
 			if (!pendientesRes.ok || pendientesRes.reservations.length === 0) {
 				return resultado;
@@ -466,8 +524,10 @@ export const syncWebApi = {
 	 * Aplica el feed incremental desde el cursor local: importa reservas
 	 * nuevas, refresca el token de las ya importadas y avanza el cursor.
 	 *
-	 * El cursor SOLO avanza hasta el último evento aplicado con éxito: si un
-	 * evento falla, se detiene ahí y el siguiente ciclo lo reintenta.
+	 * El cursor SOLO avanza: un evento que falla se registra en `errores` y se
+	 * salta, pero el cursor pasa de largo igualmente. Detenerlo hacía que el
+	 * ciclo siguiente pidiera el mismo lote —y en la primera pasada, todo el
+	 * histórico— cada 30 s mientras el fallo persistiera.
 	 */
 	sincronizarEventos: async (sessionId: string): Promise<SyncCicloResult> => {
 		const resultado: SyncCicloResult = {
@@ -494,6 +554,7 @@ export const syncWebApi = {
 		// histórico que ya tiene su reserva local.
 		const primeraPasada = cursor === null;
 		resultado.cursor = cursor ?? 0;
+		olvidarIndiceOrigenWeb();
 
 		for (;;) {
 			const eventos = await syncWebApi.consultarEventos(cursor ?? 0);
@@ -517,25 +578,34 @@ export const syncWebApi = {
 				};
 			}
 
+			const desde = cursor ?? 0;
+
 			for (const webR of eventos.reservations) {
 				resultado.revisadas++;
+				// El cursor avanza antes de procesar el evento: si falla queda saltado y
+				// el lote no se repite en cada ciclo de 30 s.
+				if (typeof webR.syncRevision === 'number') {
+					cursor = Math.max(cursor ?? 0, webR.syncRevision);
+				}
 				// Primera pasada: el histórico ya sincronizado no se reimporta como nueva
 				// reserva local, pero sí respaldamos su token en WEB_RESERVA_PAGO si aún no existe.
 				if (primeraPasada && webR.synced) {
 					if (webR.payment) {
 						try {
 							const pagoExistente = await syncWebApi.obtenerPago(sessionId, webR.id);
-							if (!pagoExistente) {
-								await syncWebApi.guardarPago(
-									sessionId,
-									pagoDeReserva(webR, idReservaDesdeDesktopRef(webR.desktopRef))
-								);
-								resultado.actualizadas++;
+							if (!pagoExistente?.idReserva) {
+								// Solo se persiste con la reserva local resuelta: un id nulo dejaba
+								// la reserva «importada» sin vínculo y el primer evento nuevo la
+								// duplicaba.
+								const idReserva = await idReservaLocalDeWeb(sessionId, webR);
+								if (idReserva) {
+									await syncWebApi.guardarPago(sessionId, pagoDeReserva(webR, idReserva));
+									resultado.actualizadas++;
+								}
 							}
 						} catch (err) {
 							resultado.ok = false;
 							resultado.errores.push(`${webR.code}: ${(err as Error).message}`);
-							break;
 						}
 					}
 					continue;
@@ -544,19 +614,15 @@ export const syncWebApi = {
 					const res = await syncWebApi.importarReserva(sessionId, webR);
 					if (res.importada) resultado.importadas++;
 					else resultado.actualizadas++;
-					// Avance por evento: si el siguiente falla, no se pierde.
-					if (typeof webR.syncRevision === 'number') {
-						cursor = Math.max(cursor ?? 0, webR.syncRevision);
-					}
 				} catch (err) {
 					resultado.ok = false;
 					resultado.errores.push(`${webR.code}: ${(err as Error).message}`);
-					break;
 				}
 			}
 
-			const fallo = !resultado.ok;
-			if (!fallo) cursor = Math.max(cursor ?? 0, eventos.nextSince);
+			// El cursor avanza aunque algún evento haya fallado: el fallo queda en
+			// `errores` para corregirlo a mano, pero no se repite el lote cada 30 s.
+			cursor = Math.max(cursor ?? 0, eventos.nextSince);
 
 			try {
 				await syncWebApi.guardarCursor(sessionId, cursor ?? 0);
@@ -567,7 +633,9 @@ export const syncWebApi = {
 				return resultado;
 			}
 
-			if (fallo || !eventos.hasMore || eventos.count === 0) break;
+			// Sin avance real no hay página siguiente que pedir: evita un bucle
+			// infinito si el servidor devolviera `hasMore` sin mover `nextSince`.
+			if (!eventos.hasMore || eventos.count === 0 || (cursor ?? 0) <= desde) break;
 		}
 
 		return resultado;
