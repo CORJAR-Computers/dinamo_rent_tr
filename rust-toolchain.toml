@@ -1,0 +1,15 @@
+# Toolchain fijada del ERP: la version que exige Tauri 2.13.0.
+#
+# En el Cargo.lock, rust-version = "1.92" es el MSRV mas alto del arbol de
+# dependencias (tauri, tauri-build, tauri-codegen, tauri-macros, tao y muda);
+# el resto de crates pide menos. Subir este canal cuando suba `tauri`, y
+# mantenerlo igual a `rust-version` de src-tauri/Cargo.toml.
+#
+# Sin este archivo, cada build usa el `stable` del dia: un compilador nuevo
+# puede cambiar el binario (y el veredicto de clippy/fmt) entre la maquina de
+# desarrollo, el CI y release.yml. Con el, todos compilan con la misma.
+[toolchain]
+channel = "1.92.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
+targets = ["x86_64-pc-windows-msvc"]

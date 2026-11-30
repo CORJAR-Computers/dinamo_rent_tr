@@ -4,6 +4,9 @@ version = "1.2.4"
 description = "Dinamo Rent ERP — Tauri V2 + Rust + Firebird Embedded 5.0"
 authors = ["Dinamo Rent a Car"]
 edition = "2021"
+# MSRV real del arbol: lo exige tauri 2.13 (y tao/muda del lock). Debe coincidir
+# con `channel` de rust-toolchain.toml y con la toolchain de release.yml.
+rust-version = "1.92"
 default-run = "dinamo-rent"
 
 [lib]
