@@ -98,6 +98,40 @@ fn migracion_0029_crea_tablas_del_puente() {
 
 #[test]
 #[serial]
+fn listar_pagos_devuelve_los_vinculos_con_su_token() {
+    let (pool, _limpieza) = pool_sobre_copia();
+    let mut conn = pool.get().expect("conn");
+
+    SyncWebService::guardar_pago(
+        &mut conn,
+        pago("cmtest0000000000000000002", Some(1_234), "tok-a", "OK"),
+    )
+    .expect("guardar pago con reserva");
+    SyncWebService::guardar_pago(
+        &mut conn,
+        pago("cmtest0000000000000000003", None, "tok-b", "EXPIRADO"),
+    )
+    .expect("guardar pago sin reserva");
+
+    let pagos = SyncWebService::listar_pagos(&mut conn).expect("listar pagos");
+    let primero = pagos
+        .iter()
+        .find(|p| p.id_web == "cmtest0000000000000000002")
+        .expect("el pago con reserva debe aparecer");
+    assert_eq!(primero.id_reserva, Some(1_234));
+    assert_eq!(primero.token_status.as_deref(), Some("OK"));
+
+    // El vínculo sin reserva local también se lista: el mostrador lo usa para
+    // no ofrecer un cobro que no tiene contrato detrás.
+    let segundo = pagos
+        .iter()
+        .find(|p| p.id_web == "cmtest0000000000000000003")
+        .expect("el pago sin reserva debe aparecer");
+    assert_eq!(segundo.id_reserva, None);
+}
+
+#[test]
+#[serial]
 fn pago_upsert_por_id_web_conserva_id_reserva() {
     let (pool, _limpieza) = pool_sobre_copia();
     let mut conn = pool.get().expect("conn");

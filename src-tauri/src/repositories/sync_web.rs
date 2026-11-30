@@ -176,6 +176,20 @@ impl SyncWebRepository {
         Ok(row.map(PagoWeb::from_row))
     }
 
+    /// Vínculos web con su token, del más reciente al más antiguo.
+    ///
+    /// El mostrador necesita saber si la garantía de una reserva sigue cobrable
+    /// antes de prometer un cobro: una consulta por fila visible sería un
+    /// round-trip por reserva.
+    pub fn listar_pagos(conn: &mut PooledConnection) -> Result<Vec<PagoWeb>, AppError> {
+        let sql = format!(
+            "SELECT FIRST 1000 {SELECT_COLS} FROM WEB_RESERVA_PAGO \
+             ORDER BY UPDATED_AT DESC, ID_WEB"
+        );
+        let filas: Vec<PagoWebRow> = conn.query(&sql, ())?;
+        Ok(filas.into_iter().map(PagoWeb::from_row).collect())
+    }
+
     /// Última revisión aplicada del feed (None = nunca se ha sincronizado).
     pub fn leer_cursor(conn: &mut PooledConnection) -> Result<Option<i64>, AppError> {
         let row: Option<(Option<i64>,)> =

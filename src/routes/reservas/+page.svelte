@@ -10,7 +10,9 @@
 		type ReservaDatos,
 		type ClienteConPii,
 		type Auto,
-		type BusinessLists
+		type BusinessLists,
+		type PagoWeb,
+		ESTADO_WEB_CANCELADA_CON_RENTA
 	} from '$lib/api';
 	import { ejecutarCicloSyncWeb, suscribirCicloSyncWeb } from '$lib/api/syncWebPoller';
 	import { session } from '$lib/stores/session.svelte';
@@ -38,6 +40,9 @@
 	let proximas = $state<Reserva[]>([]);
 	let clientes = $state<ClienteConPii[]>([]);
 	let autos = $state<Auto[]>([]);
+	// Token de garantía de cada reserva web, por `idReserva` local. Sin esto el
+	// operador no sabe si el cobro es posible antes de prometerlo.
+	let pagosWeb = $state<Record<number, PagoWeb>>({});
 	// TAREA 3.2 (Bloque 3 — Performance): `lists` se sirve desde el store
 	// global `businessLists` (cache TTL 5 min, invalidable).
 	const lists = $derived<BusinessLists | null>(businessLists.lists);
@@ -302,15 +307,32 @@
 		if (!haySesion()) return;
 		loading = true;
 		try {
-			reservas = await reservaApi.listar(
-				sid(),
-				busqueda.trim() || undefined,
-				estadoFiltro || undefined
-			);
+			const [filas] = await Promise.all([
+				reservaApi.listar(sid(), busqueda.trim() || undefined, estadoFiltro || undefined),
+				// El vínculo con la web va en paralelo: si falla, la tabla se pinta
+				// igual y solo la columna de garantía queda vacía.
+				cargarPagosWeb()
+			]);
+			reservas = filas;
 		} catch (e) {
 			toast.error(e instanceof ApiError ? e.message : 'No se pudieron cargar las reservas.');
 		} finally {
 			loading = false;
+		}
+	}
+
+	/** Recarga los tokens de garantía y los indexa por reserva local. */
+	async function cargarPagosWeb() {
+		if (!haySesion()) return;
+		try {
+			const pagos = await syncWebApi.listarPagos(sid());
+			const indexado: Record<number, PagoWeb> = {};
+			for (const p of pagos) {
+				if (p.idReserva) indexado[p.idReserva] = p;
+			}
+			pagosWeb = indexado;
+		} catch {
+			pagosWeb = {};
 		}
 	}
 
@@ -568,6 +590,57 @@
 		return 'bg-text-secondary/10 text-text-secondary border-text-secondary/25';
 	}
 
+	/** Fecha legible de una vigencia ISO (date o datetime). */
+	function fechaToken(iso: string): string {
+		const d = new Date(iso.length === 10 ? `${iso}T00:00:00` : iso);
+		if (Number.isNaN(d.getTime())) return iso;
+		return d.toLocaleDateString('es-CO', { day: '2-digit', month: 'short', year: 'numeric' });
+	}
+
+	/** Días que le quedan al token (negativo = ya venció; null = sin fecha). */
+	function diasToken(iso: string | null): number | null {
+		if (!iso) return null;
+		const t = Date.parse(iso.length === 10 ? `${iso}T23:59:59` : iso);
+		if (Number.isNaN(t)) return null;
+		return Math.floor((t - Date.now()) / 86_400_000);
+	}
+
+	/**
+	 * Estado del token de garantía de una reserva web.
+	 *
+	 * El operador necesita saber si el cobro es posible ANTES de prometerlo: un
+	 * token vencido o rechazado no se puede cobrar aunque la reserva siga viva.
+	 */
+	function garantiaDe(p: PagoWeb) {
+		const estado = (p.tokenStatus ?? '').trim().toUpperCase();
+		const dias = diasToken(p.tokenValidUntil);
+		const aprobado = estado === 'OK' || estado === 'APPROVED' || estado === 'ACTIVE';
+		const cobrable = aprobado && (dias === null || dias >= 0);
+
+		let titulo: string;
+		if (!estado) titulo = 'Sin token';
+		else if (!aprobado) titulo = estado.charAt(0) + estado.slice(1).toLowerCase();
+		else if (dias !== null && dias < 0) titulo = 'Token vencido';
+		else titulo = 'Cobrable';
+
+		const detalle =
+			!p.tokenValidUntil || dias === null
+				? 'sin fecha de vigencia'
+				: dias < 0
+					? `venció el ${fechaToken(p.tokenValidUntil)}`
+					: dias === 0
+						? 'vence hoy'
+						: dias === 1
+							? 'vence mañana'
+							: `vence en ${dias} días`;
+
+		const clases = cobrable
+			? 'bg-estado-activo/10 text-estado-activo border-estado-activo/30'
+			: 'bg-peligro/10 text-peligro border-peligro/30';
+
+		return { cobrable, titulo, detalle, clases };
+	}
+
 	function fmtHora(h: string | null): string {
 		if (!h) return '—';
 		const [hh, mm] = h.split(':');
@@ -583,6 +656,7 @@
 		{ key: 'recogida', header: 'Recogida' },
 		{ key: 'retorno', header: 'Retorno' },
 		{ key: 'financiero', header: 'Total / Abono' },
+		{ key: 'garantia', header: 'Garantía web' },
 		{ key: 'estado', header: 'Estado' },
 		{ key: 'acciones', header: '', align: 'right' as const }
 	];
@@ -838,6 +912,45 @@
 						<p class="font-bold text-text-primary tabular-nums">{formatCOP(r.total)}</p>
 						<p class="text-xs text-text-secondary tabular-nums">Abono: {formatCOP(r.abono)}</p>
 					</div>
+				{:else if col.key === 'garantia'}
+					{@const pago = pagosWeb[r.id]}
+					{#if !pago}
+						<span
+							class="text-xs text-text-secondary/60"
+							title="Reserva sin token de garantía de la web">—</span
+						>
+					{:else}
+						{@const g = garantiaDe(pago)}
+						<div class="flex flex-col items-start gap-1">
+							<span
+								class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap {g.clases}"
+								title={`Token de garantía PlacetoPay de la reserva web ${pago.codigo}: ${pago.tokenStatus ?? 'sin estado'}`}
+							>
+								<span class="w-1.5 h-1.5 rounded-full bg-current opacity-70"></span>
+								{g.titulo}
+							</span>
+							<span class="text-[11px] text-text-secondary whitespace-nowrap">{g.detalle}</span>
+							{#if pago.estadoWeb === ESTADO_WEB_CANCELADA_CON_RENTA}
+								<span
+									class="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-bold bg-alerta/15 text-alerta border border-alerta/30 whitespace-nowrap"
+									title="La web la canceló, pero hay una renta activa: no se anuló y queda pendiente de revisión"
+								>
+									Cancelada web · revisar
+								</span>
+							{:else if pago.estadoWeb === 'CANCELADA'}
+								<span
+									class="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-bold bg-peligro/15 text-peligro border border-peligro/30 whitespace-nowrap"
+									title="Cancelada en la web"
+								>
+									Cancelada web
+								</span>
+							{:else if pago.estadoWeb}
+								<span class="text-[10px] uppercase tracking-wide text-text-secondary/70">
+									{pago.estadoWeb}
+								</span>
+							{/if}
+						</div>
+					{/if}
 				{:else if col.key === 'estado'}
 					<span
 						class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap {estadoClases(

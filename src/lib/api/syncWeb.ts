@@ -725,6 +725,12 @@ export const syncWebApi = {
 			motivo
 		}),
 
+	/**
+	 * Vínculos web con su token de garantía, del más reciente al más antiguo.
+	 * La tabla de reservas lo usa para decir si la garantía es cobrable.
+	 */
+	listarPagos: (sessionId: string) => invokeCmd<PagoWeb[]>('sync_web_listar_pagos', { sessionId }),
+
 	/** Quita de la cola un ACK ya confirmado por la web. */
 	borrarAckPendiente: (sessionId: string, idWeb: string) =>
 		invokeCmd<void>('sync_web_borrar_ack_pendiente', { sessionId, idWeb }),

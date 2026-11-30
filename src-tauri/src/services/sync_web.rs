@@ -63,6 +63,11 @@ impl SyncWebService {
         SyncWebRepository::obtener_pago(conn, id_web.trim())
     }
 
+    /// Vínculos web con su token, para la tabla del mostrador.
+    pub fn listar_pagos(conn: &mut PooledConnection) -> Result<Vec<PagoWeb>, AppError> {
+        SyncWebRepository::listar_pagos(conn)
+    }
+
     /// Anota (upsert) un ACK que no llegó a la web para reintentarlo luego.
     pub fn guardar_ack_pendiente(
         conn: &mut PooledConnection,

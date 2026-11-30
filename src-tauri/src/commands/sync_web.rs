@@ -94,6 +94,14 @@ pub fn sync_web_borrar_ack_pendiente(
     SyncWebService::borrar_ack_pendiente(&mut c, &id_web).map_err(|e| e.to_payload())
 }
 
+/// Vínculos web con su token de garantía (para saber si es cobrable).
+#[tauri::command]
+pub fn sync_web_listar_pagos(state: State<'_, AppState>, session_id: String) -> Cmd<Vec<PagoWeb>> {
+    require_session(&state, &session_id)?;
+    let mut c = conn(&state)?;
+    SyncWebService::listar_pagos(&mut c).map_err(|e| e.to_payload())
+}
+
 /// Deja en la bitácora (`auditoria`) el resultado de una cancelación web.
 ///
 /// Sin `motivo` la anulación se aplicó. Con `motivo`, la reserva local quedó
