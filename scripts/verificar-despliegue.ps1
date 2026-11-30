@@ -100,8 +100,19 @@ if ($DryRun) {
         "$env:ProgramFiles\DinamoRent\dinamo-rent.exe"
     )
     foreach ($c in $cands) { if (Test-Path $c) { $exe = $c; break } }
+    # Fallback acotado a las tres rutas conocidas (LOCALAPPDATA, Programs y
+    # Program Files): barrer todo LOCALAPPDATA tarda minutos en un equipo real
+    # y puede devolver una copia vieja (un instalador descomprimido, por ejemplo).
     if (-not $exe) {
-        $exe = Get-ChildItem $env:LOCALAPPDATA, $env:ProgramFiles -Recurse -Filter 'dinamo-rent.exe' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+        $roots = @(
+            (Join-Path $env:LOCALAPPDATA 'DinamoRent'),
+            (Join-Path $env:LOCALAPPDATA 'Programs'),
+            (Join-Path $env:ProgramFiles 'DinamoRent')
+        ) | Where-Object { $_ -and (Test-Path $_) }
+        if ($roots) {
+            $exe = Get-ChildItem -Path $roots -Recurse -Depth 2 -Filter 'dinamo-rent.exe' -File -ErrorAction SilentlyContinue |
+                Select-Object -First 1 -ExpandProperty FullName
+        }
     }
 }
 if ($exe) {
