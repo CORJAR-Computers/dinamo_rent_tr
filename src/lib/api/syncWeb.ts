@@ -109,6 +109,21 @@ export interface PagoWeb {
 	estadoWeb: string | null;
 }
 
+/**
+ * ACK de importación que no llegó a la web (fila de `WEB_SYNC_ACK_PENDIENTE`).
+ *
+ * Se persiste para reintentarlo al inicio del ciclo siguiente aunque la reserva
+ * no vuelva a aparecer en ningún feed ni se reinicie la app.
+ */
+export interface AckPendienteWeb {
+	idWeb: string;
+	codigo: string;
+	idReserva: number;
+	idCliente?: number | null;
+	intentos?: number;
+	ultimoError?: string | null;
+}
+
 export const DEFAULT_WEB_SYNC_URL = 'https://www.dinamorentacar.co/api/sync';
 
 let cachedIniConfig: { url: string; token: string } | null = null;
@@ -177,8 +192,37 @@ async function parseJsonSafe(res: Response): Promise<Record<string, unknown> | n
  */
 export const TIMEOUT_PETICION_WEB_MS = 15_000;
 
-function senalDePlazo(): AbortSignal {
-	return AbortSignal.timeout(TIMEOUT_PETICION_WEB_MS);
+function senalDePlazo(ms: number = TIMEOUT_PETICION_WEB_MS): AbortSignal {
+	const plazo = Math.max(1, Math.min(TIMEOUT_PETICION_WEB_MS, Math.round(ms)));
+	return AbortSignal.timeout(plazo);
+}
+
+/**
+ * Presupuesto de ACK por ciclo de sincronización.
+ *
+ * El poller repite cada 30 s. Cada ACK fallido gasta hasta tres intentos con
+ * sus esperas (250 + 500 ms, más el tiempo de red), así que un lote con varias
+ * reservas sin confirmar alargaba el ciclo por encima del intervalo y el tick
+ * siguiente llegaba con el anterior todavía en vuelo.
+ *
+ * Agotado el presupuesto, las reservas que faltan no esperan ni reintentan: se
+ * dejan para la pasada siguiente (la web las sigue devolviendo en
+ * `synced: false`, que es justo lo que hace la re-confirmación).
+ */
+export const PRESUPUESTO_ACK_CICLO_MS = 8_000;
+
+let presupuestoAck = PRESUPUESTO_ACK_CICLO_MS;
+
+/**
+ * Reservas web ya confirmadas en este ciclo. Evita repetir el POST cuando la
+ * cola de pendientes y el feed entregan la misma reserva en la misma pasada.
+ */
+const acksConfirmadosCiclo = new Set<string>();
+
+/** El contador se reinicia en cada ciclo; entre ciclos no se arrastra deuda. */
+function reiniciarPresupuestoAck(): void {
+	presupuestoAck = PRESUPUESTO_ACK_CICLO_MS;
+	acksConfirmadosCiclo.clear();
 }
 
 function idReservaDesdeDesktopRef(desktopRef?: string | null): number | null {
@@ -293,7 +337,7 @@ function esErrorDefinitivo(status: number): boolean {
  */
 async function confirmarImportacionWeb(
 	sessionId: string,
-	webR: WebReservation,
+	reserva: { id: string; code: string },
 	idReserva: number,
 	idCliente?: number
 ): Promise<string | null> {
@@ -307,13 +351,20 @@ async function confirmarImportacionWeb(
 
 	const cuerpo = JSON.stringify({
 		entity: 'RESERVATION',
-		entityId: webR.id,
+		entityId: reserva.id,
 		desktopRef: `RES-FB-${idReserva}`,
 		...(idCliente ? { desktopCustomerId: idCliente } : {})
 	});
 
 	let ultimoError = 'sin detalle';
 	for (let intento = 1; intento <= ACK_INTENTOS; intento++) {
+		// Sin presupuesto no se envía nada: el ciclo termina a tiempo y la reserva
+		// se confirma en la pasada siguiente.
+		if (presupuestoAck <= 0) {
+			ultimoError = 'presupuesto de ACK del ciclo agotado';
+			break;
+		}
+		const inicio = Date.now();
 		try {
 			const res = await fetch(config.url, {
 				method: 'POST',
@@ -322,19 +373,32 @@ async function confirmarImportacionWeb(
 					'x-sync-token': config.token
 				},
 				body: cuerpo,
-				signal: senalDePlazo()
+				// El plazo nunca supera lo que queda de presupuesto del ciclo.
+				signal: senalDePlazo(presupuestoAck)
 			});
-			if (res.ok) return null;
+			if (res.ok) {
+				acksConfirmadosCiclo.add(reserva.id);
+				return null;
+			}
 			ultimoError = `HTTP ${res.status}`;
 			if (esErrorDefinitivo(res.status)) break;
 		} catch (e) {
 			ultimoError = (e as Error).message;
+		} finally {
+			presupuestoAck -= Date.now() - inicio;
 		}
-		if (intento < ACK_INTENTOS) await esperar(ACK_ESPERA_MS * intento);
+		if (intento < ACK_INTENTOS) {
+			// La espera también se recorta para no pasarse del presupuesto.
+			const pausa = Math.min(ACK_ESPERA_MS * intento, Math.max(0, presupuestoAck));
+			if (pausa > 0) {
+				await esperar(pausa);
+				presupuestoAck -= pausa;
+			}
+		}
 	}
 
 	console.warn(
-		`No se pudo confirmar la reserva web ${webR.code} a la web (${ultimoError}); ` +
+		`No se pudo confirmar la reserva web ${reserva.code} a la web (${ultimoError}); ` +
 			'se reintentará en el próximo evento o pasada de pendientes.'
 	);
 	return ultimoError;
@@ -355,6 +419,79 @@ function anotarAckFallido(
 		`${webR.code}: importada en Firebird, pero la web no confirmó el ACK ` +
 			`(${res.ackError ?? 'sin detalle'}); se reintentará`
 	);
+}
+
+/** Tope de ACK pendientes reintentados por ciclo: el resto espera al siguiente. */
+const ACK_PENDIENTES_POR_CICLO = 10;
+
+/**
+ * Anota en Firebird un ACK que no llegó a la web.
+ *
+ * Sin esta fila, si el primer envío fallaba y la reserva no volvía a aparecer
+ * en ningún feed, la web se quedaba en `synced: false` para siempre.
+ */
+async function encolarAckFallido(
+	sessionId: string,
+	ack: Omit<AckPendienteWeb, 'intentos' | 'ultimoError'>,
+	error: string
+): Promise<void> {
+	try {
+		await syncWebApi.guardarAckPendiente(sessionId, {
+			...ack,
+			intentos: 1,
+			ultimoError: error
+		});
+	} catch (e) {
+		console.warn(`No se pudo guardar el ACK pendiente de ${ack.codigo}:`, e);
+	}
+}
+
+/**
+ * Reintenta la cola de ACK pendientes al inicio del ciclo.
+ *
+ * Consume el mismo presupuesto que el resto del ciclo; lo que vuelve a fallar
+ * se queda en la cola con `intentos` incrementado para la pasada siguiente.
+ */
+async function reintentarAcksPendientes(sessionId: string, errores: string[]): Promise<void> {
+	let pendientes: AckPendienteWeb[];
+	try {
+		pendientes = await syncWebApi.listarAcksPendientes(sessionId);
+	} catch (e) {
+		errores.push(`No se pudo leer la cola de ACK pendientes: ${(e as Error).message}`);
+		return;
+	}
+
+	let fallidos = 0;
+	for (const ack of pendientes.slice(0, ACK_PENDIENTES_POR_CICLO)) {
+		const error = await confirmarImportacionWeb(
+			sessionId,
+			{ id: ack.idWeb, code: ack.codigo },
+			ack.idReserva,
+			ack.idCliente ?? undefined
+		);
+		try {
+			if (error) {
+				fallidos++;
+				await syncWebApi.guardarAckPendiente(sessionId, {
+					...ack,
+					intentos: (ack.intentos ?? 0) + 1,
+					ultimoError: error
+				});
+			} else {
+				await syncWebApi.borrarAckPendiente(sessionId, ack.idWeb);
+			}
+		} catch (e) {
+			errores.push(
+				`No se pudo actualizar la cola de ACK de ${ack.codigo}: ${(e as Error).message}`
+			);
+		}
+	}
+
+	if (fallidos > 0) {
+		errores.push(
+			`${fallidos} ACK pendientes siguen sin confirmarse en la web; se reintentarán en el próximo ciclo.`
+		);
+	}
 }
 
 export const syncWebApi = {
@@ -462,6 +599,18 @@ export const syncWebApi = {
 	guardarPago: (sessionId: string, pago: PagoWeb) =>
 		invokeCmd<PagoWeb>('sync_web_guardar_pago', { sessionId, pago }),
 
+	/** ACK pendientes de confirmar (persistidos en Firebird). */
+	listarAcksPendientes: (sessionId: string) =>
+		invokeCmd<AckPendienteWeb[]>('sync_web_listar_acks_pendientes', { sessionId }),
+
+	/** Anota (upsert) un ACK pendiente. */
+	guardarAckPendiente: (sessionId: string, ack: AckPendienteWeb) =>
+		invokeCmd<AckPendienteWeb>('sync_web_guardar_ack_pendiente', { sessionId, ack }),
+
+	/** Quita de la cola un ACK ya confirmado por la web. */
+	borrarAckPendiente: (sessionId: string, idWeb: string) =>
+		invokeCmd<void>('sync_web_borrar_ack_pendiente', { sessionId, idWeb }),
+
 	/**
 	 * Descarga e importa reservas web garantizando CERO DUPLICADOS de clientes
 	 * en Firebird. Idempotente también frente a la reserva local: si el vínculo
@@ -486,9 +635,17 @@ export const syncWebApi = {
 			// de pendientes y eventos que cambian la reserva). Volver a confirmarlo
 			// aquí es la vía de recuperación si el primer envío se perdió: el POST
 			// es idempotente en la web (fija `synced`, `syncedAt` y `desktopRef`).
-			const ackError = webR.synced
-				? null
-				: await confirmarImportacionWeb(sessionId, webR, idYaImportada);
+			const ackError =
+				webR.synced || acksConfirmadosCiclo.has(webR.id)
+					? null
+					: await confirmarImportacionWeb(sessionId, webR, idYaImportada);
+			if (ackError) {
+				await encolarAckFallido(
+					sessionId,
+					{ idWeb: webR.id, codigo: webR.code, idReserva: idYaImportada },
+					ackError
+				);
+			}
 			return {
 				importada: false,
 				idReserva: idYaImportada,
@@ -574,6 +731,18 @@ export const syncWebApi = {
 		// Un fallo aquí no revierte la importación (la reserva ya está en Firebird
 		// y el token guardado): se devuelve en `ack` para que el ciclo lo registre.
 		const ackError = await confirmarImportacionWeb(sessionId, webR, reservaCreada.id, idCliente);
+		if (ackError) {
+			await encolarAckFallido(
+				sessionId,
+				{
+					idWeb: webR.id,
+					codigo: webR.code,
+					idReserva: reservaCreada.id,
+					idCliente
+				},
+				ackError
+			);
+		}
 
 		// Guardar en caché local los documentos digitales para consulta inmediata en mostrador
 		if (
@@ -632,6 +801,7 @@ export const syncWebApi = {
 
 		try {
 			await getSyncConfig(sessionId);
+			reiniciarPresupuestoAck();
 			olvidarIndiceOrigenWeb();
 			const pendientesRes = await syncWebApi.consultarPendientes(customUrl, customToken);
 			if (!pendientesRes.ok || pendientesRes.reservations.length === 0) {
@@ -681,6 +851,7 @@ export const syncWebApi = {
 		let cursor: number | null = 0;
 		try {
 			await getSyncConfig(sessionId);
+			reiniciarPresupuestoAck();
 			cursor = await syncWebApi.leerCursor(sessionId);
 		} catch (e) {
 			resultado.ok = false;
@@ -694,6 +865,9 @@ export const syncWebApi = {
 		const primeraPasada = cursor === null;
 		resultado.cursor = cursor ?? 0;
 		olvidarIndiceOrigenWeb();
+		// Cola de ACK: lo que no se pudo confirmar en ciclos anteriores (o antes de
+		// reiniciar la app) se reintenta antes de pedir el feed.
+		await reintentarAcksPendientes(sessionId, resultado.errores);
 
 		for (;;) {
 			const eventos = await syncWebApi.consultarEventos(cursor ?? 0);

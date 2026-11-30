@@ -200,6 +200,10 @@ pub const MIGRACIONES_EMBEDIDAS: &[(&str, &str)] = &[
         "0029_sync_web_pago.sql",
         include_str!("../../migrations/0029_sync_web_pago.sql"),
     ),
+    (
+        "0030_web_sync_ack.sql",
+        include_str!("../../migrations/0030_web_sync_ack.sql"),
+    ),
 ];
 
 /// Aplica las migraciones pendientes. `migrations_dir` = src-tauri/migrations

@@ -7,7 +7,7 @@
 use tauri::State;
 
 use crate::core::error::ErrorPayload;
-use crate::repositories::sync_web::PagoWeb;
+use crate::repositories::sync_web::{AckPendiente, PagoWeb};
 use crate::services::sync_web::SyncWebService;
 use crate::services::AppState;
 
@@ -57,6 +57,41 @@ pub fn sync_web_obtener_pago(
     require_session(&state, &session_id)?;
     let mut c = conn(&state)?;
     SyncWebService::obtener_pago(&mut c, &id_web).map_err(|e| e.to_payload())
+}
+
+/// ACK de importación que no llegó a la web, para reintentarlo al inicio del ciclo.
+#[tauri::command]
+pub fn sync_web_listar_acks_pendientes(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Cmd<Vec<AckPendiente>> {
+    require_session(&state, &session_id)?;
+    let mut c = conn(&state)?;
+    SyncWebService::listar_acks_pendientes(&mut c).map_err(|e| e.to_payload())
+}
+
+/// Anota (upsert) un ACK pendiente de confirmar.
+#[tauri::command]
+pub fn sync_web_guardar_ack_pendiente(
+    state: State<'_, AppState>,
+    session_id: String,
+    ack: AckPendiente,
+) -> Cmd<AckPendiente> {
+    require_session(&state, &session_id)?;
+    let mut c = conn(&state)?;
+    SyncWebService::guardar_ack_pendiente(&mut c, ack).map_err(|e| e.to_payload())
+}
+
+/// Quita de la cola un ACK ya confirmado por la web.
+#[tauri::command]
+pub fn sync_web_borrar_ack_pendiente(
+    state: State<'_, AppState>,
+    session_id: String,
+    id_web: String,
+) -> Cmd<()> {
+    require_session(&state, &session_id)?;
+    let mut c = conn(&state)?;
+    SyncWebService::borrar_ack_pendiente(&mut c, &id_web).map_err(|e| e.to_payload())
 }
 
 /// Cursor local del feed de eventos (None = sin sincronizar nunca).

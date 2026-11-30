@@ -83,6 +83,53 @@ impl PagoWeb {
     }
 }
 
+/// ACK de importación que no llegó a la web (una fila por reserva web).
+///
+/// Se reintenta al inicio de cada ciclo: sin esta cola, un primer envío
+/// perdido dejaba la reserva web en `synced = false` para siempre.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AckPendiente {
+    /// ID de la reserva en la web (cuid de PostgreSQL).
+    pub id_web: String,
+    /// Código legible, solo para mensajes del mostrador.
+    pub codigo: String,
+    /// Reserva local (Firebird) que hay que confirmar: `RES-FB-<id>`.
+    pub id_reserva: i64,
+    /// Cliente local, para vincular el maestro en la web.
+    pub id_cliente: Option<i64>,
+    /// Envíos fallidos acumulados entre ciclos.
+    pub intentos: i32,
+    pub ultimo_error: Option<String>,
+}
+
+#[allow(clippy::type_complexity)]
+pub type AckPendienteRow = (
+    String,
+    String,
+    i64,
+    Option<i64>,
+    Option<i32>,
+    Option<String>,
+);
+
+/// Cuántas filas devuelve la cola: el ciclo del poller no puede crecer sin tope.
+pub const MAX_ACKS_POR_CICLO: i64 = 200;
+
+impl AckPendiente {
+    fn from_row(row: AckPendienteRow) -> Self {
+        let (id_web, codigo, id_reserva, id_cliente, intentos, ultimo_error) = row;
+        Self {
+            id_web,
+            codigo,
+            id_reserva,
+            id_cliente,
+            intentos: intentos.unwrap_or(0),
+            ultimo_error,
+        }
+    }
+}
+
 pub struct SyncWebRepository;
 
 impl SyncWebRepository {
@@ -126,6 +173,50 @@ impl SyncWebRepository {
         let row: Option<(Option<i64>,)> =
             conn.query_first("SELECT REVISION FROM WEB_SYNC_CURSOR WHERE ID = 1", ())?;
         Ok(row.and_then(|(revision,)| revision))
+    }
+
+    /// Anota (upsert por `ID_WEB`) un ACK que no llegó a la web.
+    pub fn guardar_ack_pendiente(
+        conn: &mut PooledConnection,
+        ack: &AckPendiente,
+    ) -> Result<(), AppError> {
+        let sql = "UPDATE OR INSERT INTO WEB_SYNC_ACK_PENDIENTE \
+                   (ID_WEB, CODIGO, ID_RESERVA, ID_CLIENTE, INTENTOS, ULTIMO_ERROR, UPDATED_AT) \
+                   VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP) MATCHING (ID_WEB)";
+        conn.execute(
+            sql,
+            (
+                ack.id_web.clone(),
+                ack.codigo.clone(),
+                ack.id_reserva,
+                ack.id_cliente,
+                ack.intentos,
+                ack.ultimo_error.clone(),
+            ),
+        )?;
+        Ok(())
+    }
+
+    /// ACK pendientes, del más antiguo al más reciente (tope de filas).
+    pub fn listar_acks_pendientes(
+        conn: &mut PooledConnection,
+    ) -> Result<Vec<AckPendiente>, AppError> {
+        let sql = format!(
+            "SELECT FIRST {MAX_ACKS_POR_CICLO} ID_WEB, CODIGO, ID_RESERVA, ID_CLIENTE, \
+             INTENTOS, ULTIMO_ERROR FROM WEB_SYNC_ACK_PENDIENTE \
+             ORDER BY UPDATED_AT, ID_WEB"
+        );
+        let filas: Vec<AckPendienteRow> = conn.query(&sql, ())?;
+        Ok(filas.into_iter().map(AckPendiente::from_row).collect())
+    }
+
+    /// Quita de la cola un ACK ya confirmado por la web.
+    pub fn borrar_ack_pendiente(conn: &mut PooledConnection, id_web: &str) -> Result<(), AppError> {
+        conn.execute(
+            "DELETE FROM WEB_SYNC_ACK_PENDIENTE WHERE ID_WEB = ?",
+            (id_web.to_string(),),
+        )?;
+        Ok(())
     }
 
     /// Persiste el cursor del feed (fila única ID = 1).
