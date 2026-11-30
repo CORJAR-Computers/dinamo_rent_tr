@@ -183,27 +183,28 @@ async function getSyncConfig(sessionId?: string): Promise<{ url: string; token: 
 export const ESTADO_WEB_CANCELADA_CON_RENTA = 'CANCELADA_PENDIENTE_REVISION';
 
 /**
- * Anota en la bitácora una cancelación web que NO se pudo aplicar.
+ * Deja en la bitácora el resultado de una cancelación web: aplicada (sin
+ * `motivo`) o no aplicada, con el motivo por el que se dejó la reserva viva.
  *
- * El espejo del pago queda en CANCELADA, pero no dice por qué la reserva local
- * sigue viva ni cuándo se decidió no tocarla; sin esta fila el caso solo se
- * puede adivinar.
- *
- * Un fallo al escribir no tumba el ciclo: se suma a `errores`.
+ * El espejo del pago guarda el estado, no la razón: sin esta fila el caso solo
+ * se puede adivinar. Un fallo al escribir no tumba el ciclo, se suma a `errores`.
  */
-async function anotarCancelacionNoAplicada(
+async function anotarCancelacionWeb(
 	sessionId: string,
 	idLocal: number,
 	codigoWeb: string,
-	motivo: string,
+	motivo: string | undefined,
 	errores: string[]
 ): Promise<void> {
 	try {
 		await syncWebApi.registrarCancelacionWeb(sessionId, idLocal, codigoWeb, motivo);
 	} catch (err) {
 		errores.push(
-			`${codigoWeb}: la reserva ${idLocal} quedó sin anular (${motivo}) y no se pudo ` +
-				`registrar en la bitácora (${(err as Error).message})`
+			motivo
+				? `${codigoWeb}: la reserva ${idLocal} quedó sin anular (${motivo}) y no se pudo ` +
+						`registrar en la bitácora (${(err as Error).message})`
+				: `${codigoWeb}: se anuló la reserva ${idLocal} pero no se pudo registrar en la ` +
+						`bitácora (${(err as Error).message})`
 		);
 	}
 }
@@ -1180,7 +1181,7 @@ export const syncWebApi = {
 								...pagoDeReserva(webR, idLocal),
 								estadoWeb: ESTADO_WEB_CANCELADA_CON_RENTA
 							});
-							await anotarCancelacionNoAplicada(
+							await anotarCancelacionWeb(
 								sessionId,
 								idLocal,
 								webR.code,
@@ -1189,31 +1190,17 @@ export const syncWebApi = {
 							);
 							continue;
 						}
-						// `cancelar_reserva` es idempotente y se niega a tocar una reserva
-						// ya completada, así que un histórico no rompe el ciclo.
+						// `cancelar_reserva` es idempotente: si ya estaba cancelada devuelve
+						// `cancelada: false` (no hay nada que hacer) y se niega a tocar una
+						// completada, que cae en el `catch` con su motivo.
 						const anulada = await reservaApi.cancelar(sessionId, idLocal);
 						if (anulada.cancelada) {
 							resultado.canceladas++;
-							// Bitácora: la anulación la hace el ciclo, no una persona; sin esta
-							// fila no hay forma de reconstruir qué se anuló y a qué hora.
-							try {
-								await syncWebApi.registrarCancelacionWeb(sessionId, idLocal, webR.code);
-							} catch (err) {
-								resultado.errores.push(
-									`${webR.code}: se anuló la reserva ${idLocal} pero no se pudo registrar en la bitácora (${(err as Error).message})`
-								);
-							}
-						} else {
-							// El mostrador devolvió la reserva sin cambiarla (p. ej. ya completada):
-							// el espejo diría CANCELADA con la reserva todavía viva.
-							resultado.errores.push(
-								`${webR.code}: el mostrador no anuló la reserva ${idLocal}; revisa su estado`
-							);
-							await anotarCancelacionNoAplicada(
+							await anotarCancelacionWeb(
 								sessionId,
 								idLocal,
 								webR.code,
-								'el mostrador devolvió la reserva sin anular',
+								undefined,
 								resultado.errores
 							);
 						}
@@ -1227,7 +1214,7 @@ export const syncWebApi = {
 						// El evento no se reintenta (el cursor avanza): además del espejo en
 						// CANCELADA, la bitácora guarda por qué no se aplicó.
 						if (idLocal) {
-							await anotarCancelacionNoAplicada(
+							await anotarCancelacionWeb(
 								sessionId,
 								idLocal,
 								webR.code,

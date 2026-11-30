@@ -63,6 +63,8 @@ interface OpcionesBackend {
 	ackCuelga?: boolean;
 	/** Firebird se niega a anular (p. ej. contrato ya completado). */
 	cancelarFalla?: boolean;
+	/** La reserva ya estaba cancelada en el mostrador (`cancelada: false`). */
+	cancelarIdempotente?: boolean;
 	/** Id de reserva local que tiene una renta en curso en el mostrador. */
 	rentaActivaParaReserva?: number;
 }
@@ -188,6 +190,9 @@ function montarBackend(lotes: LoteFeed[], opciones: OpcionesBackend = {}): Backe
 	tauri.register('cancelar_reserva', (args: any) => {
 		if (opciones.cancelarFalla) {
 			throw new Error('No se puede cancelar una reserva ya completada.');
+		}
+		if (opciones.cancelarIdempotente) {
+			return { reserva: { id: args.id, estado: 'Cancelada' }, cancelada: false };
 		}
 		backend.canceladas.push(args.id as number);
 		return { reserva: { id: args.id, estado: 'Cancelada' }, cancelada: true };
@@ -958,6 +963,31 @@ describe('feed — cancelación web con renta en curso en el mostrador', () => {
 		// La señal queda persistida junto al vínculo, no solo en el ciclo.
 		expect(backend.pagos.get('web-1')?.estadoWeb).toBe(ESTADO_WEB_CANCELADA_CON_RENTA);
 		expect(backend.pagos.get('web-1')?.idReserva).toBe(42);
+	});
+
+	it('si la reserva ya estaba cancelada no avisa ni escribe en la bitácora', async () => {
+		const backend = montarBackend(
+			[
+				{
+					nextSince: 12,
+					reservations: [reservaWeb({ status: 'CANCELADA', syncRevision: 12 })]
+				}
+			],
+			{
+				cursorInicial: 10,
+				reservasLocales: [{ id: 42, observaciones: MARCA_ORIGEN }],
+				cancelarIdempotente: true
+			}
+		);
+
+		const resultado = await syncWebApi.sincronizarEventos('s-cancelada-ya');
+
+		// El estado ya era el deseado: ni cuenta como anulada, ni es un error, ni
+		// deja una fila que parezca una cancelación rechazada.
+		expect(resultado.canceladas).toBe(0);
+		expect(resultado.errores).toEqual([]);
+		expect(backend.bitacoraCancelaciones).toHaveLength(0);
+		expect(backend.pagos.get('web-1')?.estadoWeb).toBe('CANCELADA');
 	});
 
 	it('una renta de otra reserva no impide anular', async () => {

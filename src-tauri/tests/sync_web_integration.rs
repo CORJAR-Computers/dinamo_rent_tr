@@ -142,8 +142,8 @@ fn cancelaciones_no_aplicadas_se_leen_de_la_bitacora() {
     log_audit(
         &mut conn,
         "sync-web",
-        "CANCELAR RESERVA (WEB)",
-        "reserva=11 web=DIN-2026-0001",
+        "CANCELAR RESERVA WEB",
+        "reserva=11, web=DIN-2026-0001",
         "web",
     )
     .expect("bitácora: anulada");
@@ -151,7 +151,7 @@ fn cancelaciones_no_aplicadas_se_leen_de_la_bitacora() {
         &mut conn,
         "sync-web",
         ACCION_CANCELACION_NO_APLICADA,
-        "reserva=987654 web=DIN-2026-0002 motivo=renta activa en el mostrador",
+        "reserva=987654, web=DIN-2026-0002, motivo=renta activa en el mostrador",
         "web",
     )
     .expect("bitácora: no aplicada");

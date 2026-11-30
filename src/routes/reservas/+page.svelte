@@ -315,8 +315,7 @@
 				reservaApi.listar(sid(), busqueda.trim() || undefined, estadoFiltro || undefined),
 				// El vínculo con la web va en paralelo: si falla, la tabla se pinta
 				// igual y solo la columna de garantía queda vacía.
-				cargarPagosWeb(),
-				cargarCancelacionesWeb()
+				cargarPagosWeb()
 			]);
 			reservas = filas;
 		} catch (e) {
@@ -385,7 +384,9 @@
 				partes.push(`${res.canceladas} reserva(s) anulada(s) por cancelación en la web`);
 			// Una cancelación con renta en curso no se aplica: queda para revisión.
 			if (res.requierenRevision > 0)
-				partes.push(`${res.requierenRevision} con renta activa pendiente(s) de revisión`);
+				partes.push(
+					`${res.requierenRevision} cancelación(es) con renta activa pendiente(s) de revisión`
+				);
 
 			if (res.errores.length > 0) {
 				toast.error(
@@ -399,7 +400,14 @@
 			} else {
 				toast.info('Todo al día: no hay reservas web nuevas.');
 			}
-			await Promise.all([cargar(), cargarProximas(), verificarPendientesWeb()]);
+			await Promise.all([
+				cargar(),
+				cargarProximas(),
+				verificarPendientesWeb(),
+				// El panel de cancelaciones no depende de los filtros: se recarga con el
+				// ciclo y no en cada búsqueda.
+				cargarCancelacionesWeb()
+			]);
 		} catch (e) {
 			toast.error(e instanceof Error ? e.message : 'Error al conectar con el servidor web.');
 		} finally {
@@ -421,8 +429,13 @@
 		suscribirCicloSyncWeb((res) => {
 			if (res.feedFallido) avisoFeedWeb = res.feedFallido;
 			else if (res.ok) avisoFeedWeb = null;
-			if (res.importadas > 0 || res.canceladas > 0)
-				void Promise.all([cargar(), cargarProximas(), verificarPendientesWeb()]);
+			if (res.importadas > 0 || res.canceladas > 0 || res.requierenRevision > 0)
+				void Promise.all([
+					cargar(),
+					cargarProximas(),
+					verificarPendientesWeb(),
+					cargarCancelacionesWeb()
+				]);
 			// La anulación la hizo el ciclo y no el usuario: se avisa también cuando
 			// llega del poller, o el cambio de estado aparecería solo.
 			if (res.canceladas > 0)
@@ -455,6 +468,7 @@
 		//    4 round-trips en paralelo en vez de 4 secuenciales.
 		await Promise.all([
 			verificarPendientesWeb(),
+			cargarCancelacionesWeb(),
 			businessLists.ensure(sid()).catch(() => null),
 			clienteApi
 				.listar(sid())

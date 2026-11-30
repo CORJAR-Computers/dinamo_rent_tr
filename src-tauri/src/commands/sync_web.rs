@@ -118,9 +118,8 @@ pub fn sync_web_cancelaciones_no_aplicadas(
 /// Deja en la bitácora (`auditoria`) el resultado de una cancelación web.
 ///
 /// Sin `motivo` la anulación se aplicó. Con `motivo`, la reserva local quedó
-/// como estaba (renta activa, rechazo de Firebird) y esa decisión también hay
-/// que poder reconstruir: el espejo del pago solo guarda el estado final, no
-/// por qué no se tocó la reserva ni cuándo.
+/// como estaba (renta activa, rechazo del mostrador) y esa decisión también hay
+/// que poder reconstruir: el espejo del pago solo guarda el estado final.
 #[tauri::command]
 pub fn sync_web_registrar_cancelacion(
     state: State<'_, AppState>,
@@ -129,7 +128,7 @@ pub fn sync_web_registrar_cancelacion(
     codigo: String,
     motivo: Option<String>,
 ) -> Cmd<()> {
-    require_session(&state, &session_id)?;
+    let sesion = require_session(&state, &session_id)?;
     let codigo = codigo.trim();
     if id_reserva <= 0 || codigo.is_empty() {
         return Err(crate::core::error::AppError::Validation(
@@ -138,21 +137,21 @@ pub fn sync_web_registrar_cancelacion(
         .to_payload());
     }
     // Un mensaje de error nunca debe decidir el tamaño de la fila de auditoría.
-    let motivo: Option<String> = motivo
+    let motivo = motivo
         .map(|m| m.trim().chars().take(300).collect::<String>())
         .filter(|m| !m.is_empty());
     let (accion, mensaje) = match motivo {
         Some(m) => (
             "CANCELACION WEB NO APLICADA",
-            format!("reserva={id_reserva} web={codigo} motivo={m}"),
+            format!("reserva={id_reserva}, web={codigo}, motivo={m}"),
         ),
         None => (
-            "CANCELAR RESERVA (WEB)",
-            format!("reserva={id_reserva} web={codigo}"),
+            "CANCELAR RESERVA WEB",
+            format!("reserva={id_reserva}, web={codigo}"),
         ),
     };
     let mut c = conn(&state)?;
-    crate::core::audit::log_audit(&mut c, "sync-web", accion, &mensaje, "web")
+    crate::core::audit::log_audit(&mut c, &sesion.username, accion, &mensaje, "local")
         .map_err(|e| e.to_payload())
 }
 

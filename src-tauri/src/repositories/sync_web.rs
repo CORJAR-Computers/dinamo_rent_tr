@@ -100,11 +100,11 @@ pub struct CancelacionWebNoAplicada {
 /// Acción de `auditoria` con la que se anota una cancelación no aplicada.
 pub const ACCION_CANCELACION_NO_APLICADA: &str = "CANCELACION WEB NO APLICADA";
 
-/// Lee `reserva=<id> web=<código> motivo=<texto>`; lo que no encaje se descarta.
+/// Lee `reserva=<id>, web=<código>, motivo=<texto>`; lo que no encaje se descarta.
 fn cancelacion_desde_bitacora(mensaje: &str, fecha: &str) -> Option<CancelacionWebNoAplicada> {
     let resto = mensaje.trim().strip_prefix("reserva=")?;
-    let (id, resto) = resto.split_once(" web=")?;
-    let (codigo, motivo) = resto.split_once(" motivo=")?;
+    let (id, resto) = resto.split_once(", web=")?;
+    let (codigo, motivo) = resto.split_once(", motivo=")?;
     let id_reserva: i64 = id.trim().parse().ok()?;
     let motivo = motivo.trim();
     if id_reserva <= 0 || motivo.is_empty() {
