@@ -181,23 +181,45 @@ function idReservaDesdeDesktopRef(desktopRef?: string | null): number | null {
 const MARCA_ORIGEN_WEB = /\[ORIGEN: WEB - ([^\]]+)\]/i;
 
 /**
- * Índice `código web → id de reserva local` construido desde la marca de
- * origen. Vive un solo ciclo: la primera pasada revisa cientos de históricos y
- * un listado por evento sería inviable, pero reutilizarlo entre ciclos lo
- * dejaría sin las reservas creadas por el anterior.
+ * Índice del ciclo: `código web → id de reserva local` según la marca de
+ * origen, más el conjunto de ids que Firebird sigue devolviendo (las bajas
+ * lógicas no aparecen en el listado). Vive un solo ciclo: la primera pasada
+ * revisa cientos de históricos y un listado por evento sería inviable, pero
+ * reutilizarlo entre ciclos lo dejaría sin las reservas creadas por el anterior.
  */
-let indiceOrigenWeb: { sessionId: string; ids: Map<string, number> } | null = null;
+interface IndiceOrigenWeb {
+	sessionId: string;
+	porCodigo: Map<string, number>;
+	vivos: Set<number>;
+}
 
-async function indiceOrigenWebDe(sessionId: string): Promise<Map<string, number>> {
-	if (indiceOrigenWeb?.sessionId === sessionId) return indiceOrigenWeb.ids;
+let indiceOrigenWeb: IndiceOrigenWeb | null = null;
 
-	const ids = new Map<string, number>();
+async function indiceOrigenWebDe(sessionId: string): Promise<IndiceOrigenWeb> {
+	if (indiceOrigenWeb?.sessionId === sessionId) return indiceOrigenWeb;
+
+	const porCodigo = new Map<string, number>();
+	const vivos = new Set<number>();
 	for (const reserva of await reservaApi.listar(sessionId)) {
+		vivos.add(reserva.id);
 		const marca = MARCA_ORIGEN_WEB.exec(reserva.observaciones ?? '');
-		if (marca) ids.set(marca[1].trim().toUpperCase(), reserva.id);
+		if (marca) porCodigo.set(marca[1].trim().toUpperCase(), reserva.id);
 	}
-	indiceOrigenWeb = { sessionId, ids };
-	return ids;
+	indiceOrigenWeb = { sessionId, porCodigo, vivos };
+	return indiceOrigenWeb;
+}
+
+/**
+ * Id de reserva local solo si esa reserva sigue existiendo en Firebird.
+ *
+ * Un `WEB_RESERVA_PAGO.id_reserva` puede apuntar a una reserva eliminada: en
+ * ese caso el vínculo ya no sirve y la reserva web debe volver a importarse en
+ * lugar de darse por hecha para siempre.
+ */
+async function idReservaLocalVivo(sessionId: string, id: number | null): Promise<number | null> {
+	if (id == null) return null;
+	const indice = await indiceOrigenWebDe(sessionId);
+	return indice.vivos.has(id) ? id : null;
 }
 
 /** Descarta el índice al empezar cada ciclo de sincronización. */
@@ -218,10 +240,11 @@ async function idReservaLocalDeWeb(
 	sessionId: string,
 	webR: WebReservation
 ): Promise<number | null> {
-	const porRef = idReservaDesdeDesktopRef(webR.desktopRef);
+	const porRef = await idReservaLocalVivo(sessionId, idReservaDesdeDesktopRef(webR.desktopRef));
 	if (porRef) return porRef;
-	const ids = await indiceOrigenWebDe(sessionId);
-	return ids.get(webR.code.trim().toUpperCase()) ?? null;
+	// El índice solo recoge reservas vivas, así que la marca nunca apunta a una baja.
+	const indice = await indiceOrigenWebDe(sessionId);
+	return indice.porCodigo.get(webR.code.trim().toUpperCase()) ?? null;
 }
 
 export const syncWebApi = {
@@ -337,10 +360,11 @@ export const syncWebApi = {
 		webR: WebReservation
 	): Promise<{ importada: boolean; idReserva: number }> => {
 		const pagoExistente = await syncWebApi.obtenerPago(sessionId, webR.id);
-		// `idReserva` nulo (fila escrita por la primera pasada antigua) o pago
-		// ausente con reserva local ya creada: se resuelve por la marca de origen
-		// para no duplicar la reserva.
-		const idYaImportada = pagoExistente?.idReserva ?? (await idReservaLocalDeWeb(sessionId, webR));
+		// `idReserva` nulo (fila escrita por la primera pasada antigua), apuntando a
+		// una reserva ya eliminada en Firebird, o pago ausente con reserva local ya
+		// creada: se resuelve por la marca de origen para no duplicar la reserva.
+		const idDelPago = await idReservaLocalVivo(sessionId, pagoExistente?.idReserva ?? null);
+		const idYaImportada = idDelPago ?? (await idReservaLocalDeWeb(sessionId, webR));
 		if (idYaImportada) {
 			await syncWebApi.guardarPago(sessionId, pagoDeReserva(webR, idYaImportada));
 			return { importada: false, idReserva: idYaImportada };
@@ -412,7 +436,8 @@ export const syncWebApi = {
 		// La reserva recién creada ya tiene marca de origen: se anota en el índice
 		// del ciclo para que el evento no la cree otra vez si el pago no se guarda.
 		if (indiceOrigenWeb?.sessionId === sessionId) {
-			indiceOrigenWeb.ids.set(webR.code.trim().toUpperCase(), reservaCreada.id);
+			indiceOrigenWeb.porCodigo.set(webR.code.trim().toUpperCase(), reservaCreada.id);
+			indiceOrigenWeb.vivos.add(reservaCreada.id);
 		}
 
 		// ── PASO 3: Persistir el token de garantía (Fase B) ──
@@ -593,7 +618,13 @@ export const syncWebApi = {
 					if (webR.payment) {
 						try {
 							const pagoExistente = await syncWebApi.obtenerPago(sessionId, webR.id);
-							if (!pagoExistente?.idReserva) {
+							// Una reserva eliminada deja el id del pago huérfano: hay que volver
+							// a resolverlo, no darlo por bueno.
+							const idPagoVivo = await idReservaLocalVivo(
+								sessionId,
+								pagoExistente?.idReserva ?? null
+							);
+							if (!idPagoVivo) {
 								// Solo se persiste con la reserva local resuelta: un id nulo dejaba
 								// la reserva «importada» sin vínculo y el primer evento nuevo la
 								// duplicaba.

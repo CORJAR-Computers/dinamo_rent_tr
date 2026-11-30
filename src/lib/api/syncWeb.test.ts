@@ -200,6 +200,40 @@ describe('backfill de la primera pasada (desktopRef legacy DESK-*)', () => {
 		expect(backend.pagos.get('web-1')?.idReserva).toBe(42);
 	});
 
+	it('reimporta la reserva cuando el pago apunta a una reserva local ya eliminada', async () => {
+		const backend = montarBackend(
+			[
+				{
+					nextSince: 6,
+					reservations: [reservaWeb({ synced: false, syncRevision: 6, desktopRef: null })]
+				}
+			],
+			// La reserva local con id 42 se eliminó: Firebird ya no la lista.
+			{ cursorInicial: 5, reservasLocales: [] }
+		);
+		backend.pagos.set('web-1', {
+			idWeb: 'web-1',
+			codigo: 'WEB-ABC123',
+			idReserva: 42,
+			token: 'tk-1',
+			tokenStatus: 'OK',
+			tokenValidUntil: '2026-11-30',
+			tokenFranchise: 'visa',
+			cardBrand: 'VISA',
+			cardLast4: '4242',
+			estadoWeb: 'CONFIRMADA'
+		});
+
+		const resultado = await syncWebApi.sincronizarEventos('s-eliminada');
+
+		// Sin este caso la reserva quedaba «importada» para siempre apuntando a
+		// una fila que ya no existe.
+		expect(resultado.ok).toBe(true);
+		expect(resultado.importadas).toBe(1);
+		expect(backend.creadas).toHaveLength(1);
+		expect(backend.pagos.get('web-1')?.idReserva).toBe(backend.creadas[0].id);
+	});
+
 	it('salta el evento que falla y avanza el cursor para no repetir el lote en cada ciclo', async () => {
 		const backend = montarBackend([
 			{
