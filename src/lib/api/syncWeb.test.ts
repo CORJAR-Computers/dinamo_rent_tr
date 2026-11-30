@@ -820,3 +820,72 @@ describe('feed — cancelación que Firebird no puede aplicar', () => {
 		expect(backend.creadas).toHaveLength(0);
 	});
 });
+
+describe('feed — vínculo en conflicto (pago vs desktopRef de la web)', () => {
+	const pago = (extra: Partial<PagoWeb> = {}): PagoWeb => ({
+		idWeb: 'web-1',
+		codigo: 'WEB-ABC123',
+		idReserva: 42,
+		token: 'tk-1',
+		tokenStatus: 'OK',
+		tokenValidUntil: '2026-11-30',
+		tokenFranchise: 'visa',
+		cardBrand: 'VISA',
+		cardLast4: '4242',
+		estadoWeb: 'CONFIRMADA',
+		...extra
+	});
+
+	it('no importa ni reasigna si el pago y el desktopRef de la web están vivos y difieren', async () => {
+		const backend = montarBackend(
+			[
+				{
+					nextSince: 12,
+					reservations: [reservaWeb({ desktopRef: 'RES-FB-99', synced: false, syncRevision: 12 })]
+				}
+			],
+			{
+				cursorInicial: 10,
+				reservasLocales: [
+					{ id: 42, observaciones: MARCA_ORIGEN },
+					{ id: 99, observaciones: '[ORIGEN: WEB - WEB-OTRA]' }
+				]
+			}
+		);
+		backend.pagos.set('web-1', pago());
+
+		const resultado = await syncWebApi.sincronizarEventos('s-conflicto');
+
+		expect(resultado.ok).toBe(false);
+		expect(resultado.importadas).toBe(0);
+		expect(resultado.actualizadas).toBe(0);
+		expect(resultado.errores[0]).toContain('vínculo en conflicto');
+		// No se crea nada, no se reasigna el pago y no se manda ACK.
+		expect(backend.creadas).toHaveLength(0);
+		expect(backend.pagos.get('web-1')?.idReserva).toBe(42);
+		expect(backend.acks).toHaveLength(0);
+	});
+
+	it('repara el vínculo cuando la reserva del pago ya no existe en Firebird', async () => {
+		const backend = montarBackend(
+			[
+				{
+					nextSince: 12,
+					reservations: [reservaWeb({ desktopRef: 'RES-FB-99', synced: false, syncRevision: 12 })]
+				}
+			],
+			{
+				cursorInicial: 10,
+				reservasLocales: [{ id: 99, observaciones: '[ORIGEN: WEB - WEB-OTRA]' }]
+			}
+		);
+		backend.pagos.set('web-1', pago({ idReserva: 42 }));
+
+		const resultado = await syncWebApi.sincronizarEventos('s-reparacion-vinculo');
+
+		expect(resultado.ok).toBe(true);
+		expect(resultado.actualizadas).toBe(1);
+		expect(backend.pagos.get('web-1')?.idReserva).toBe(99);
+		expect(backend.acks.at(-1)).toMatchObject({ desktopRef: 'RES-FB-99' });
+	});
+});

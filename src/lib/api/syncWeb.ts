@@ -330,6 +330,34 @@ async function idReservaLocalDeWeb(
 	return indice.porCodigo.get(webR.code.trim().toUpperCase()) ?? null;
 }
 
+/**
+ * ¿El vínculo guardado y el que la web tiene apuntan a reservas locales
+ * distintas, ambas vivas?
+ *
+ * Es la única forma de que la importación reasigne una reserva web a otra local
+ * sin que nadie lo note: el pago dice una cosa y el `desktopRef` que la web ya
+ * aceptó dice otra (ACK tardío de otra terminal, reserva recreada a mano).
+ * Cuando una de las dos ya no existe no hay conflicto: es una reparación, y el
+ * vínculo se vuelve a resolver por `desktopRef` o por la marca de origen.
+ */
+async function conflictoDeVinculo(
+	sessionId: string,
+	webR: WebReservation,
+	idDelPago: number | null
+): Promise<{ idPayLink: number; mensaje: string } | null> {
+	const idDeLaWeb = idReservaDesdeDesktopRef(webR.desktopRef);
+	if (idDelPago == null || idDeLaWeb == null || idDelPago === idDeLaWeb) return null;
+
+	const pagoVivo = await idReservaLocalVivo(sessionId, idDelPago);
+	const webVivo = await idReservaLocalVivo(sessionId, idDeLaWeb);
+	if (!pagoVivo || !webVivo) return null;
+
+	return {
+		idPayLink: pagoVivo,
+		mensaje: `vínculo en conflicto: el mostrador tiene la reserva ${pagoVivo} y la web ya la vinculó a RES-FB-${webVivo}`
+	};
+}
+
 /** Intentos del ACK a la web: el envío y dos reintentos con espera creciente. */
 const ACK_INTENTOS = 3;
 const ACK_ESPERA_MS = 250;
@@ -638,8 +666,27 @@ export const syncWebApi = {
 	importarReserva: async (
 		sessionId: string,
 		webR: WebReservation
-	): Promise<{ importada: boolean; idReserva: number; ack: boolean; ackError?: string }> => {
+	): Promise<{
+		importada: boolean;
+		idReserva: number;
+		ack: boolean;
+		ackError?: string;
+		/** Vínculo ambiguo: no se importó ni se reasignó nada. */
+		conflicto?: string;
+	}> => {
 		const pagoExistente = await syncWebApi.obtenerPago(sessionId, webR.id);
+		// Antes de resolver: si el vínculo local y el que la web ya aceptó están
+		// vivos y discrepan, se corta aquí. Nada de importar ni de reescribir el
+		// pago con otro id.
+		const conflicto = await conflictoDeVinculo(sessionId, webR, pagoExistente?.idReserva ?? null);
+		if (conflicto) {
+			return {
+				importada: false,
+				idReserva: conflicto.idPayLink,
+				ack: false,
+				conflicto: conflicto.mensaje
+			};
+		}
 		// `idReserva` nulo (fila escrita por la primera pasada antigua), apuntando a
 		// una reserva ya eliminada en Firebird, o pago ausente con reserva local ya
 		// creada: se resuelve por `desktopRef` y marca de origen para no duplicarla.
@@ -832,6 +879,11 @@ export const syncWebApi = {
 			for (const webR of pendientesRes.reservations) {
 				try {
 					const res = await syncWebApi.importarReserva(sessionId, webR);
+					if (res.conflicto) {
+						resultado.ok = false;
+						resultado.errores.push(`${webR.code}: ${res.conflicto}; no se importó ni se reasignó`);
+						continue;
+					}
 					if (res.importada) resultado.importadas++;
 					anotarAckFallido(resultado.errores, webR, res);
 				} catch (err) {
@@ -973,6 +1025,11 @@ export const syncWebApi = {
 				}
 				try {
 					const res = await syncWebApi.importarReserva(sessionId, webR);
+					if (res.conflicto) {
+						resultado.ok = false;
+						resultado.errores.push(`${webR.code}: ${res.conflicto}; no se importó ni se reasignó`);
+						continue;
+					}
 					if (res.importada) resultado.importadas++;
 					else resultado.actualizadas++;
 					anotarAckFallido(resultado.errores, webR, res);
