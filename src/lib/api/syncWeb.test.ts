@@ -27,6 +27,8 @@ interface BackendFalso {
 	reservasLocales: ReservaLocalFalsa[];
 	pagos: Map<string, PagoWeb>;
 	creadas: { id: number }[];
+	/** Ids locales que el ERP anuló por cancelación en la web. */
+	canceladas: number[];
 	pedidos: number[];
 	cursorGuardado: number[];
 	listados: number;
@@ -112,6 +114,7 @@ function montarBackend(lotes: LoteFeed[], opciones: OpcionesBackend = {}): Backe
 		reservasLocales: opciones.reservasLocales ?? [],
 		pagos: new Map(),
 		creadas: [],
+		canceladas: [],
 		pedidos: [],
 		cursorGuardado: [],
 		listados: 0,
@@ -154,6 +157,10 @@ function montarBackend(lotes: LoteFeed[], opciones: OpcionesBackend = {}): Backe
 	});
 	tauri.register('listar_clientes', () => []);
 	tauri.register('crear_cliente', () => ({ cliente: { id: 7 } }));
+	tauri.register('cancelar_reserva', (args: any) => {
+		backend.canceladas.push(args.id as number);
+		return { reserva: { id: args.id, estado: 'Cancelada' }, cancelada: true };
+	});
 	tauri.register('crear_reserva', (args: any) => {
 		const observaciones = String(args?.datos?.observaciones ?? '');
 		// Simula un fallo de Firebird solo para la reserva marcada como rota.
@@ -733,5 +740,49 @@ describe('plazo de las peticiones web (AbortSignal)', () => {
 		// devolver la promesa de la petición colgada.
 		await ejecutarCicloSyncWeb('s-plazo');
 		expect(backend.pedidos).toHaveLength(2);
+	});
+});
+
+describe('feed — cancelaciones en la web', () => {
+	it('anula la reserva local en vez de importarla y no envía ACK', async () => {
+		const backend = montarBackend(
+			[
+				{
+					nextSince: 12,
+					reservations: [reservaWeb({ status: 'CANCELADA', syncRevision: 12 })]
+				}
+			],
+			{ cursorInicial: 10, reservasLocales: [{ id: 42, observaciones: MARCA_ORIGEN }] }
+		);
+
+		const resultado = await syncWebApi.sincronizarEventos('s-cancelada');
+
+		expect(resultado.ok).toBe(true);
+		expect(resultado.canceladas).toBe(1);
+		expect(resultado.importadas).toBe(0);
+		expect(backend.creadas).toHaveLength(0);
+		expect(backend.canceladas).toEqual([42]);
+		// El espejo del pago queda con el estado nuevo, sin contrato que confirmar.
+		expect(backend.pagos.get('web-1')?.estadoWeb).toBe('CANCELADA');
+		expect(backend.acks).toHaveLength(0);
+	});
+
+	it('una cancelación de algo que nunca se importó no crea ni anula nada', async () => {
+		const backend = montarBackend(
+			[
+				{
+					nextSince: 12,
+					reservations: [reservaWeb({ status: 'CANCELADA', syncRevision: 12 })]
+				}
+			],
+			{ cursorInicial: 10 }
+		);
+
+		const resultado = await syncWebApi.sincronizarEventos('s-cancelada-sin-local');
+
+		expect(resultado.canceladas).toBe(0);
+		expect(resultado.errores).toEqual([]);
+		expect(backend.canceladas).toEqual([]);
+		expect(backend.creadas).toHaveLength(0);
 	});
 });

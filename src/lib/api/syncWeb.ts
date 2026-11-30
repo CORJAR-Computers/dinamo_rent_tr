@@ -85,6 +85,8 @@ export interface SyncCicloResult {
 	ok: boolean;
 	importadas: number;
 	actualizadas: number;
+	/** Reservas locales anuladas porque la web las canceló. */
+	canceladas: number;
 	revisadas: number;
 	cursor: number;
 	errores: string[];
@@ -844,6 +846,7 @@ export const syncWebApi = {
 			ok: true,
 			importadas: 0,
 			actualizadas: 0,
+			canceladas: 0,
 			revisadas: 0,
 			cursor: 0,
 			errores: []
@@ -885,6 +888,7 @@ export const syncWebApi = {
 					ok: clasica.ok,
 					importadas: clasica.importadas,
 					actualizadas: 0,
+					canceladas: 0,
 					revisadas: clasica.totalPendientes,
 					cursor: cursor ?? 0,
 					errores: clasica.errores,
@@ -923,6 +927,28 @@ export const syncWebApi = {
 							resultado.ok = false;
 							resultado.errores.push(`${webR.code}: ${(err as Error).message}`);
 						}
+					}
+					continue;
+				}
+				if (webR.status === 'CANCELADA') {
+					// La web anuló la reserva: en vez de importarla, se anula la local.
+					// No se envía ACK: no hay contrato en Firebird que confirmar y el
+					// ACK fijaría `synced`/`desktopRef` de una reserva que no se importó.
+					try {
+						const pago = await syncWebApi.obtenerPago(sessionId, webR.id);
+						const idLocal = await idReservaLocalDeWeb(sessionId, webR, pago?.idReserva ?? null);
+						// Nunca se importó: no hay nada que anular en el mostrador.
+						if (!idLocal) continue;
+						// `cancelar_reserva` es idempotente y se niega a tocar una reserva
+						// ya completada, así que un histórico no rompe el ciclo.
+						const anulada = await reservaApi.cancelar(sessionId, idLocal);
+						if (anulada.cancelada) resultado.canceladas++;
+						await syncWebApi.guardarPago(sessionId, pagoDeReserva(webR, idLocal));
+					} catch (err) {
+						resultado.ok = false;
+						resultado.errores.push(
+							`${webR.code}: no se pudo anular en el mostrador (${(err as Error).message})`
+						);
 					}
 					continue;
 				}

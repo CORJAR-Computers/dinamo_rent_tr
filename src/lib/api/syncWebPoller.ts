@@ -45,6 +45,7 @@ function cicloFallido(e: unknown): SyncCicloResult {
 		ok: false,
 		importadas: 0,
 		actualizadas: 0,
+		canceladas: 0,
 		revisadas: 0,
 		cursor: 0,
 		errores: [(e as Error).message]
