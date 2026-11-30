@@ -158,6 +158,25 @@ function soloFecha(valor: string): string {
 	return valor.includes('T') ? valor.split('T')[0] : valor;
 }
 
+/** Parsea JSON de forma segura para evitar SyntaxError cuando un proxy/502 devuelve HTML. */
+async function parseJsonSafe(res: Response): Promise<Record<string, unknown> | null> {
+	const text = await res.text();
+	if (!text) return null;
+	try {
+		return JSON.parse(text) as Record<string, unknown>;
+	} catch {
+		return null;
+	}
+}
+
+function idReservaDesdeDesktopRef(desktopRef?: string | null): number | null {
+	if (!desktopRef) return null;
+	const m = /^RES-FB-(\d+)$/i.exec(desktopRef.trim());
+	if (!m) return null;
+	const n = Number(m[1]);
+	return Number.isInteger(n) && n > 0 ? n : null;
+}
+
 export const syncWebApi = {
 	/**
 	 * Consulta cuántas reservas web están pendientes de importar en mostrador
@@ -180,12 +199,13 @@ export const syncWebApi = {
 					'x-sync-token': syncToken
 				}
 			});
-			const data = await res.json();
-			if (data?.ok) {
+			const data = await parseJsonSafe(res);
+			if (res.ok && data?.ok) {
+				const reservations = (data.reservations as WebReservation[]) || [];
 				return {
 					ok: true,
-					count: data.count || 0,
-					reservations: data.reservations || []
+					count: Number(data.count ?? reservations.length),
+					reservations
 				};
 			}
 			return { ok: false, count: 0, reservations: [] };
@@ -224,8 +244,13 @@ export const syncWebApi = {
 			const res = await fetch(`${syncUrl}/events?since=${since}&limit=${limit}`, {
 				headers: { 'x-sync-token': syncToken }
 			});
-			const data = await res.json();
-			if (!res.ok || !data?.ok) return { ...vacio, error: data?.error };
+			const data = await parseJsonSafe(res);
+			if (!res.ok || !data?.ok) {
+				return {
+					...vacio,
+					error: (data?.error as string | undefined) || `HTTP ${res.status}`
+				};
+			}
 			return {
 				ok: true,
 				since: Number(data.since ?? since),
@@ -494,8 +519,27 @@ export const syncWebApi = {
 
 			for (const webR of eventos.reservations) {
 				resultado.revisadas++;
-				// Primera pasada: el histórico ya sincronizado no se reimporta.
-				if (primeraPasada && webR.synced) continue;
+				// Primera pasada: el histórico ya sincronizado no se reimporta como nueva
+				// reserva local, pero sí respaldamos su token en WEB_RESERVA_PAGO si aún no existe.
+				if (primeraPasada && webR.synced) {
+					if (webR.payment) {
+						try {
+							const pagoExistente = await syncWebApi.obtenerPago(sessionId, webR.id);
+							if (!pagoExistente) {
+								await syncWebApi.guardarPago(
+									sessionId,
+									pagoDeReserva(webR, idReservaDesdeDesktopRef(webR.desktopRef))
+								);
+								resultado.actualizadas++;
+							}
+						} catch (err) {
+							resultado.ok = false;
+							resultado.errores.push(`${webR.code}: ${(err as Error).message}`);
+							break;
+						}
+					}
+					continue;
+				}
 				try {
 					const res = await syncWebApi.importarReserva(sessionId, webR);
 					if (res.importada) resultado.importadas++;
@@ -584,9 +628,9 @@ export const syncWebApi = {
 				}
 			});
 
-			const data = await res.json();
-			if (data?.ok && data.reservation) {
-				const r = data.reservation;
+			const data = await parseJsonSafe(res);
+			if (res.ok && data?.ok && data.reservation) {
+				const r = data.reservation as WebReservation;
 				const resultado = {
 					ok: true,
 					code: r.code,
@@ -607,7 +651,11 @@ export const syncWebApi = {
 
 				return resultado;
 			}
-			return { ok: false, error: data?.error || 'No se encontraron documentos para esta reserva' };
+			return {
+				ok: false,
+				error:
+					(data?.error as string | undefined) || 'No se encontraron documentos para esta reserva'
+			};
 		} catch (err) {
 			return { ok: false, error: (err as Error).message };
 		}
