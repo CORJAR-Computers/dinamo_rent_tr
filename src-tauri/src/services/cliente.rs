@@ -304,8 +304,7 @@ fn validar(d: &ClienteDatos, cfg: &Arc<AppConfig>) -> Result<(), AppError> {
         )));
     }
     if let Some(email) = &d.email {
-        if !email.is_empty() && !(email.contains('@') && email.contains('.') && email.len() <= 100)
-        {
+        if !(email.is_empty() || email.contains('@') && email.contains('.') && email.len() <= 100) {
             return Err(AppError::Validation(
                 "El correo electrónico no es válido.".into(),
             ));
