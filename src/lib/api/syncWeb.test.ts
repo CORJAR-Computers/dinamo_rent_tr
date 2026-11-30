@@ -28,6 +28,7 @@ interface BackendFalso {
 	creadas: { id: number }[];
 	pedidos: number[];
 	cursorGuardado: number[];
+	listados: number;
 	fetch: ReturnType<typeof vi.fn>;
 }
 
@@ -97,6 +98,7 @@ function montarBackend(
 		creadas: [],
 		pedidos: [],
 		cursorGuardado: [],
+		listados: 0,
 		fetch: vi.fn()
 	};
 
@@ -112,7 +114,10 @@ function montarBackend(
 		backend.pagos.set(args.pago.idWeb, args.pago);
 		return args.pago;
 	});
-	tauri.register('listar_reservas', () => backend.reservasLocales);
+	tauri.register('listar_reservas', () => {
+		backend.listados++;
+		return backend.reservasLocales;
+	});
 	tauri.register('listar_clientes', () => []);
 	tauri.register('crear_cliente', () => ({ cliente: { id: 7 } }));
 	tauri.register('crear_reserva', (args: any) => {
@@ -206,6 +211,10 @@ describe('backfill de la primera pasada (desktopRef legacy DESK-*)', () => {
 				{
 					nextSince: 6,
 					reservations: [reservaWeb({ synced: false, syncRevision: 6, desktopRef: null })]
+				},
+				{
+					nextSince: 7,
+					reservations: [reservaWeb({ synced: false, syncRevision: 7, desktopRef: null })]
 				}
 			],
 			// La reserva local con id 42 se eliminó: Firebird ya no la lista.
@@ -232,6 +241,16 @@ describe('backfill de la primera pasada (desktopRef legacy DESK-*)', () => {
 		expect(resultado.importadas).toBe(1);
 		expect(backend.creadas).toHaveLength(1);
 		expect(backend.pagos.get('web-1')?.idReserva).toBe(backend.creadas[0].id);
+		// Un solo listado de reservas por ciclo, no uno por evento.
+		expect(backend.listados).toBe(1);
+
+		const segundo = await syncWebApi.sincronizarEventos('s-eliminada');
+
+		// El evento repetido ya encuentra el vínculo nuevo y no vuelve a crear.
+		expect(segundo.importadas).toBe(0);
+		expect(segundo.actualizadas).toBe(1);
+		expect(backend.creadas).toHaveLength(1);
+		expect(backend.listados).toBe(2);
 	});
 
 	it('salta el evento que falla y avanza el cursor para no repetir el lote en cada ciclo', async () => {
@@ -293,6 +312,7 @@ describe('backfill de la primera pasada (desktopRef legacy DESK-*)', () => {
 
 		await syncWebApi.sincronizarEventos('s-indice');
 		expect(backend.creadas).toHaveLength(1);
+		expect(backend.listados).toBe(1);
 
 		// El guardado del pago se perdió: el evento vuelve sin `idReserva` y solo
 		// la marca de origen puede vincularlo con la reserva ya creada.
@@ -300,5 +320,6 @@ describe('backfill de la primera pasada (desktopRef legacy DESK-*)', () => {
 		await syncWebApi.sincronizarEventos('s-indice');
 
 		expect(backend.creadas).toHaveLength(1);
+		expect(backend.listados).toBe(2);
 	});
 });

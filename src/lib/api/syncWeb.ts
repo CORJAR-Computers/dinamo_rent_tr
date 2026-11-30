@@ -228,20 +228,28 @@ function olvidarIndiceOrigenWeb(): void {
 }
 
 /**
- * Reserva local que corresponde a una reserva web.
+ * Reserva local viva que corresponde a una reserva web.
  *
- * Primero el `desktopRef` moderno (`RES-FB-<id>`, el ACK de Fase B). El
- * histórico aún arrastra el `desktopRef` legacy `DESK-######`, donde el único
- * vínculo fiable es la marca `[ORIGEN: WEB - <code>]`. Sin este respaldo la
- * primera pasada guardaba `WEB_RESERVA_PAGO.id_reserva = NULL` y el primer
- * evento posterior creaba una reserva duplicada.
+ * Se prueban en orden el vínculo guardado en el pago, el `desktopRef` moderno
+ * (`RES-FB-<id>`, el ACK de Fase B) y, para el histórico que aún arrastra
+ * `DESK-######`, la marca `[ORIGEN: WEB - <code>]` de las observaciones. Los
+ * dos primeros se validan contra las reservas que Firebird sigue devolviendo:
+ * un vínculo hacia una reserva eliminada ya no sirve.
+ *
+ * Sin el respaldo por marca, la primera pasada guardaba
+ * `WEB_RESERVA_PAGO.id_reserva = NULL` y el primer evento posterior creaba una
+ * reserva duplicada. Sin la validación de los vínculos, una reserva eliminada
+ * en Firebird dejaba la reserva web saltada para siempre.
  */
 async function idReservaLocalDeWeb(
 	sessionId: string,
-	webR: WebReservation
+	webR: WebReservation,
+	idDelPago: number | null = null
 ): Promise<number | null> {
-	const porRef = await idReservaLocalVivo(sessionId, idReservaDesdeDesktopRef(webR.desktopRef));
-	if (porRef) return porRef;
+	for (const id of [idDelPago, idReservaDesdeDesktopRef(webR.desktopRef)]) {
+		const vivo = await idReservaLocalVivo(sessionId, id);
+		if (vivo) return vivo;
+	}
 	// El índice solo recoge reservas vivas, así que la marca nunca apunta a una baja.
 	const indice = await indiceOrigenWebDe(sessionId);
 	return indice.porCodigo.get(webR.code.trim().toUpperCase()) ?? null;
@@ -352,8 +360,8 @@ export const syncWebApi = {
 
 	/**
 	 * Descarga e importa reservas web garantizando CERO DUPLICADOS de clientes
-	 * en Firebird. Idempotente también frente a la reserva local: si el pago de
-	 * esa reserva web ya tiene `idReserva`, solo refresca el token.
+	 * en Firebird. Idempotente también frente a la reserva local: si el vínculo
+	 * guardado en el pago sigue siendo válido, solo refresca el token.
 	 */
 	importarReserva: async (
 		sessionId: string,
@@ -362,9 +370,12 @@ export const syncWebApi = {
 		const pagoExistente = await syncWebApi.obtenerPago(sessionId, webR.id);
 		// `idReserva` nulo (fila escrita por la primera pasada antigua), apuntando a
 		// una reserva ya eliminada en Firebird, o pago ausente con reserva local ya
-		// creada: se resuelve por la marca de origen para no duplicar la reserva.
-		const idDelPago = await idReservaLocalVivo(sessionId, pagoExistente?.idReserva ?? null);
-		const idYaImportada = idDelPago ?? (await idReservaLocalDeWeb(sessionId, webR));
+		// creada: se resuelve por `desktopRef` y marca de origen para no duplicarla.
+		const idYaImportada = await idReservaLocalDeWeb(
+			sessionId,
+			webR,
+			pagoExistente?.idReserva ?? null
+		);
 		if (idYaImportada) {
 			await syncWebApi.guardarPago(sessionId, pagoDeReserva(webR, idYaImportada));
 			return { importada: false, idReserva: idYaImportada };
@@ -618,21 +629,17 @@ export const syncWebApi = {
 					if (webR.payment) {
 						try {
 							const pagoExistente = await syncWebApi.obtenerPago(sessionId, webR.id);
-							// Una reserva eliminada deja el id del pago huérfano: hay que volver
-							// a resolverlo, no darlo por bueno.
-							const idPagoVivo = await idReservaLocalVivo(
+							// Se persiste solo con la reserva local resuelta y si el vínculo cambia:
+							// un id nulo dejaba la reserva «importada» sin vínculo y un id de una
+							// reserva eliminada la dejaba saltada para siempre.
+							const idVinculo = await idReservaLocalDeWeb(
 								sessionId,
+								webR,
 								pagoExistente?.idReserva ?? null
 							);
-							if (!idPagoVivo) {
-								// Solo se persiste con la reserva local resuelta: un id nulo dejaba
-								// la reserva «importada» sin vínculo y el primer evento nuevo la
-								// duplicaba.
-								const idReserva = await idReservaLocalDeWeb(sessionId, webR);
-								if (idReserva) {
-									await syncWebApi.guardarPago(sessionId, pagoDeReserva(webR, idReserva));
-									resultado.actualizadas++;
-								}
+							if (idVinculo && idVinculo !== pagoExistente?.idReserva) {
+								await syncWebApi.guardarPago(sessionId, pagoDeReserva(webR, idVinculo));
+								resultado.actualizadas++;
 							}
 						} catch (err) {
 							resultado.ok = false;
