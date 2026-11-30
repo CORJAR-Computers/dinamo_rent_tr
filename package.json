@@ -35,7 +35,7 @@
 		"@sveltejs/kit": "^3.4.1",
 		"@sveltejs/vite-plugin-svelte": "^7.1.2",
 		"@tailwindcss/vite": "^4.0.0",
-		"@tauri-apps/cli": "^2.0.0",
+		"@tauri-apps/cli": "2.11.4",
 		"@testing-library/dom": "^10.4.1",
 		"@testing-library/jest-dom": "^7.0.0",
 		"@testing-library/svelte": "^5.4.2",
@@ -60,9 +60,9 @@
 		"vitest": "^4.1.10"
 	},
 	"dependencies": {
-		"@tauri-apps/api": "^2.11.0",
-		"@tauri-apps/plugin-process": "^2.0.0",
-		"@tauri-apps/plugin-updater": "^2.11.0",
+		"@tauri-apps/api": "2.11.1",
+		"@tauri-apps/plugin-process": "2.3.1",
+		"@tauri-apps/plugin-updater": "2.11.0",
 		"exceljs": "^4.4.0"
 	},
 	"imports": {
