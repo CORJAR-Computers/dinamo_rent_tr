@@ -334,20 +334,23 @@
 		sincronizandoWeb = true;
 		try {
 			const res = await ejecutarCicloSyncWeb(sid());
-			if (res.importadas > 0) {
-				toast.success(
-					`¡Sincronización exitosa! ${res.importadas} reserva(s) web importada(s).` +
-						(res.actualizadas > 0 ? ` ${res.actualizadas} pago(s) actualizado(s).` : '') +
-						// Una cancelación web con renta en curso no se aplica: se avisa para
-						// que no quede tapada por el mensaje de éxito.
-						(res.requierenRevision > 0
-							? ` ${res.requierenRevision} cancelación(es) web con renta activa quedan pendientes de revisión.`
-							: '')
+			// El ciclo también anula reservas cuando la web cancela: si no se
+			// muestra, el cambio ocurre sin que nadie lo vea.
+			const partes: string[] = [];
+			if (res.importadas > 0) partes.push(`${res.importadas} reserva(s) web importada(s)`);
+			if (res.actualizadas > 0) partes.push(`${res.actualizadas} pago(s) actualizado(s)`);
+			if (res.canceladas > 0)
+				partes.push(`${res.canceladas} reserva(s) anulada(s) por cancelación en la web`);
+			// Una cancelación con renta en curso no se aplica: queda para revisión.
+			if (res.requierenRevision > 0)
+				partes.push(`${res.requierenRevision} con renta activa pendiente(s) de revisión`);
+
+			if (res.errores.length > 0) {
+				toast.error(
+					`Sincronización con avisos${partes.length > 0 ? ` (${partes.join('; ')})` : ''}: ${res.errores.join(', ')}`
 				);
-			} else if (res.errores.length > 0) {
-				toast.error(`Hubo problemas al sincronizar: ${res.errores.join(', ')}`);
-			} else if (res.actualizadas > 0) {
-				toast.info(`Tokens de pago actualizados en ${res.actualizadas} reserva(s) web.`);
+			} else if (partes.length > 0) {
+				toast.success(`Sincronización: ${partes.join('; ')}.`);
 			} else if (avisoFeedWeb) {
 				toast.error('No se pudo consultar el feed de eventos de la web; ver el aviso en pantalla.');
 			} else {
@@ -369,8 +372,12 @@
 		suscribirCicloSyncWeb((res) => {
 			if (res.feedFallido) avisoFeedWeb = res.feedFallido;
 			else if (res.ok) avisoFeedWeb = null;
-			if (res.importadas > 0)
+			if (res.importadas > 0 || res.canceladas > 0)
 				void Promise.all([cargar(), cargarProximas(), verificarPendientesWeb()]);
+			// La anulación la hizo el ciclo y no el usuario: se avisa también cuando
+			// llega del poller, o el cambio de estado aparecería solo.
+			if (res.canceladas > 0)
+				toast.info(`${res.canceladas} reserva(s) anulada(s) desde la web por cancelación.`);
 		})
 	);
 

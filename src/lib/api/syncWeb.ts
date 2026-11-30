@@ -680,6 +680,14 @@ export const syncWebApi = {
 	guardarAckPendiente: (sessionId: string, ack: AckPendienteWeb) =>
 		invokeCmd<AckPendienteWeb>('sync_web_guardar_ack_pendiente', { sessionId, ack }),
 
+	/**
+	 * Deja en la bitácora (`auditoria`) una cancelación aplicada desde la web.
+	 * El ciclo anula reservas sin que nadie lo pida: sin esta fila el cambio no
+	 * aparecería en auditoría.
+	 */
+	registrarCancelacionWeb: (sessionId: string, idReserva: number, codigo: string) =>
+		invokeCmd<void>('sync_web_registrar_cancelacion', { sessionId, idReserva, codigo }),
+
 	/** Quita de la cola un ACK ya confirmado por la web. */
 	borrarAckPendiente: (sessionId: string, idWeb: string) =>
 		invokeCmd<void>('sync_web_borrar_ack_pendiente', { sessionId, idWeb }),
@@ -1053,7 +1061,18 @@ export const syncWebApi = {
 						// `cancelar_reserva` es idempotente y se niega a tocar una reserva
 						// ya completada, así que un histórico no rompe el ciclo.
 						const anulada = await reservaApi.cancelar(sessionId, idLocal);
-						if (anulada.cancelada) resultado.canceladas++;
+						if (anulada.cancelada) {
+							resultado.canceladas++;
+							// Bitácora: la anulación la hace el ciclo, no una persona; sin esta
+							// fila no hay forma de reconstruir qué se anuló y a qué hora.
+							try {
+								await syncWebApi.registrarCancelacionWeb(sessionId, idLocal, webR.code);
+							} catch (err) {
+								resultado.errores.push(
+									`${webR.code}: se anuló la reserva ${idLocal} pero no se pudo registrar en la bitácora (${(err as Error).message})`
+								);
+							}
+						}
 						await syncWebApi.guardarPago(sessionId, pagoDeReserva(webR, idLocal));
 					} catch (err) {
 						resultado.ok = false;

@@ -35,6 +35,8 @@ interface BackendFalso {
 	creadas: { id: number }[];
 	/** Ids locales que el ERP anuló por cancelación en la web. */
 	canceladas: number[];
+	/** Filas que el ciclo dejó en la bitácora (`auditoria`). */
+	bitacoraCancelaciones: { idReserva: number; codigo: string }[];
 	pedidos: number[];
 	cursorGuardado: number[];
 	listados: number;
@@ -125,6 +127,7 @@ function montarBackend(lotes: LoteFeed[], opciones: OpcionesBackend = {}): Backe
 		pagos: new Map(),
 		creadas: [],
 		canceladas: [],
+		bitacoraCancelaciones: [],
 		pedidos: [],
 		cursorGuardado: [],
 		listados: 0,
@@ -167,6 +170,13 @@ function montarBackend(lotes: LoteFeed[], opciones: OpcionesBackend = {}): Backe
 	});
 	tauri.register('listar_clientes', () => []);
 	tauri.register('crear_cliente', () => ({ cliente: { id: 7 } }));
+	tauri.register('sync_web_registrar_cancelacion', (args: any) => {
+		backend.bitacoraCancelaciones.push({
+			idReserva: args.idReserva as number,
+			codigo: args.codigo as string
+		});
+		return null;
+	});
 	tauri.register('rentas_activas', () =>
 		opciones.rentaActivaParaReserva
 			? [{ id: 7, idReserva: opciones.rentaActivaParaReserva, estado: 'Activa' }]
@@ -780,6 +790,8 @@ describe('feed — cancelaciones en la web', () => {
 		expect(resultado.importadas).toBe(0);
 		expect(backend.creadas).toHaveLength(0);
 		expect(backend.canceladas).toEqual([42]);
+		// La bitácora deja la reserva y el código web de la cancelación aplicada.
+		expect(backend.bitacoraCancelaciones).toEqual([{ idReserva: 42, codigo: 'WEB-ABC123' }]);
 		// El espejo del pago queda con el estado nuevo, sin contrato que confirmar.
 		expect(backend.pagos.get('web-1')?.estadoWeb).toBe('CANCELADA');
 		expect(backend.acks).toHaveLength(0);
@@ -927,6 +939,7 @@ describe('feed — cancelación web con renta en curso en el mostrador', () => {
 		expect(resultado.requierenRevision).toBe(1);
 		expect(backend.canceladas).toEqual([]);
 		expect(backend.creadas).toHaveLength(0);
+		expect(backend.bitacoraCancelaciones).toHaveLength(0);
 		expect(resultado.errores[0]).toContain('renta activa');
 		expect(resultado.errores[0]).toContain('pendiente de revisión');
 		// La señal queda persistida junto al vínculo, no solo en el ciclo.

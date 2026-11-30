@@ -94,6 +94,37 @@ pub fn sync_web_borrar_ack_pendiente(
     SyncWebService::borrar_ack_pendiente(&mut c, &id_web).map_err(|e| e.to_payload())
 }
 
+/// Deja en la bitácora (`auditoria`) una cancelación aplicada desde la web.
+///
+/// El ciclo anula reservas locales sin que nadie lo pida: sin esta fila el
+/// cambio no aparecería en auditoría y no habría forma de reconstruir qué
+/// reserva se anuló, por qué código web y a qué hora.
+#[tauri::command]
+pub fn sync_web_registrar_cancelacion(
+    state: State<'_, AppState>,
+    session_id: String,
+    id_reserva: i64,
+    codigo: String,
+) -> Cmd<()> {
+    require_session(&state, &session_id)?;
+    let codigo = codigo.trim();
+    if id_reserva <= 0 || codigo.is_empty() {
+        return Err(crate::core::error::AppError::Validation(
+            "Falta la reserva local o el código web de la cancelación.".into(),
+        )
+        .to_payload());
+    }
+    let mut c = conn(&state)?;
+    crate::core::audit::log_audit(
+        &mut c,
+        "sync-web",
+        "CANCELAR RESERVA (WEB)",
+        &format!("reserva={id_reserva} web={codigo}"),
+        "web",
+    )
+    .map_err(|e| e.to_payload())
+}
+
 /// Cursor local del feed de eventos (None = sin sincronizar nunca).
 #[tauri::command]
 pub fn sync_web_leer_cursor(

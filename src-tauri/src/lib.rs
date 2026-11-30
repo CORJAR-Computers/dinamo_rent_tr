@@ -368,6 +368,7 @@ pub fn run() {
             commands::sync_web::sync_web_listar_acks_pendientes,
             commands::sync_web::sync_web_guardar_ack_pendiente,
             commands::sync_web::sync_web_borrar_ack_pendiente,
+            commands::sync_web::sync_web_registrar_cancelacion,
             commands::reserva::listar_reservas,
             commands::reserva::proximas_reservas,
             commands::reserva::obtener_reserva,
