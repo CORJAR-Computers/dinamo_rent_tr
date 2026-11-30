@@ -29,7 +29,17 @@ interface BackendFalso {
 	pedidos: number[];
 	cursorGuardado: number[];
 	listados: number;
+	/** Cuerpos de los POST de ACK recibidos por la web falsa. */
+	acks: Record<string, unknown>[];
 	fetch: ReturnType<typeof vi.fn>;
+}
+
+interface OpcionesBackend {
+	cursorInicial?: number | null;
+	reservasLocales?: ReservaLocalFalsa[];
+	/** Primeros ACK que la web falsa rechaza (HTTP `ackStatus`) antes de aceptar. */
+	ackFallos?: number;
+	ackStatus?: number;
 }
 
 function respuesta(cuerpo: unknown): Response {
@@ -86,10 +96,7 @@ function reservaWeb(extra: Partial<WebReservation> = {}): WebReservation {
 }
 
 /** Backend Tauri/Firebird falso + feed HTTP falso para un ciclo de sincronización. */
-function montarBackend(
-	lotes: LoteFeed[],
-	opciones: { cursorInicial?: number | null; reservasLocales?: ReservaLocalFalsa[] } = {}
-): BackendFalso {
+function montarBackend(lotes: LoteFeed[], opciones: OpcionesBackend = {}): BackendFalso {
 	let cursor = opciones.cursorInicial ?? null;
 	let indiceLote = 0;
 	const backend: BackendFalso = {
@@ -99,6 +106,7 @@ function montarBackend(
 		pedidos: [],
 		cursorGuardado: [],
 		listados: 0,
+		acks: [],
 		fetch: vi.fn()
 	};
 
@@ -130,9 +138,21 @@ function montarBackend(
 		return reserva;
 	});
 
-	backend.fetch = vi.fn(async (url: string) => {
+	backend.fetch = vi.fn(async (url: string, init?: RequestInit) => {
 		const texto = String(url);
-		if (!texto.includes('/events')) return respuesta({ ok: true });
+		if (!texto.includes('/events')) {
+			backend.acks.push(JSON.parse(String(init?.body ?? '{}')));
+			// Un ACK puede fallar en la web aunque la reserva ya esté importada.
+			if (opciones.ackFallos && backend.acks.length <= opciones.ackFallos) {
+				const status = opciones.ackStatus ?? 503;
+				return {
+					ok: false,
+					status,
+					text: async () => JSON.stringify({ ok: false, error: 'base caída' })
+				} as unknown as Response;
+			}
+			return respuesta({ ok: true });
+		}
 		const since = Number(new URL(texto).searchParams.get('since') ?? 0);
 		backend.pedidos.push(since);
 		const lote = lotes[Math.min(indiceLote, lotes.length - 1)];
@@ -321,5 +341,146 @@ describe('backfill de la primera pasada (desktopRef legacy DESK-*)', () => {
 
 		expect(backend.creadas).toHaveLength(1);
 		expect(backend.listados).toBe(2);
+	});
+});
+
+describe('ACK de importarReserva a la web', () => {
+	function pago(idReserva: number): PagoWeb {
+		return {
+			idWeb: 'web-1',
+			codigo: 'WEB-ABC123',
+			idReserva,
+			token: 'tk-1',
+			tokenStatus: 'OK',
+			tokenValidUntil: '2026-11-30',
+			tokenFranchise: 'visa',
+			cardBrand: 'VISA',
+			cardLast4: '4242',
+			estadoWeb: 'CONFIRMADA'
+		};
+	}
+
+	it('reintenta el envío y confirma en cuanto la web responde', async () => {
+		const backend = montarBackend(
+			[
+				{
+					nextSince: 2,
+					reservations: [reservaWeb({ synced: false, syncRevision: 2, desktopRef: null })]
+				}
+			],
+			{ ackFallos: 1 }
+		);
+
+		const resultado = await syncWebApi.sincronizarEventos('s-ack');
+
+		expect(resultado.ok).toBe(true);
+		expect(resultado.importadas).toBe(1);
+		expect(resultado.errores).toEqual([]);
+		// Un 503 no se da por perdido: el segundo intento confirma la importación.
+		expect(backend.acks).toHaveLength(2);
+		expect(backend.acks[0]).toEqual({
+			entity: 'RESERVATION',
+			entityId: 'web-1',
+			desktopRef: 'RES-FB-900',
+			desktopCustomerId: 7
+		});
+		expect(backend.acks[1]).toEqual(backend.acks[0]);
+	});
+
+	it('deja constancia cuando la web no confirma tras los reintentos, sin perder la importación', async () => {
+		const backend = montarBackend(
+			[
+				{
+					nextSince: 2,
+					reservations: [reservaWeb({ synced: false, syncRevision: 2, desktopRef: null })]
+				}
+			],
+			{ ackFallos: 99 }
+		);
+
+		const resultado = await syncWebApi.sincronizarEventos('s-ack-falla');
+
+		// La reserva quedó en Firebird y con su token: el ACK no la revierte.
+		expect(resultado.importadas).toBe(1);
+		expect(backend.creadas).toHaveLength(1);
+		expect(backend.pagos.get('web-1')?.idReserva).toBe(900);
+		// El envío y sus dos reintentos, y el motivo a la vista del operador.
+		expect(backend.acks).toHaveLength(3);
+		expect(resultado.errores).toHaveLength(1);
+		expect(resultado.errores[0]).toContain('WEB-ABC123');
+		expect(resultado.errores[0]).toContain('ACK');
+		expect(resultado.errores[0]).toContain('HTTP 503');
+	});
+
+	it('no reintenta un rechazo definitivo de la web (401)', async () => {
+		const backend = montarBackend(
+			[
+				{
+					nextSince: 2,
+					reservations: [reservaWeb({ synced: false, syncRevision: 2, desktopRef: null })]
+				}
+			],
+			{ ackFallos: 99, ackStatus: 401 }
+		);
+
+		const resultado = await syncWebApi.sincronizarEventos('s-ack-401');
+
+		expect(backend.acks).toHaveLength(1);
+		expect(resultado.errores[0]).toContain('HTTP 401');
+	});
+
+	it('reenvía el ACK en la pasada siguiente mientras la web siga en `synced: false`', async () => {
+		const backend = montarBackend(
+			[
+				{
+					nextSince: 6,
+					reservations: [reservaWeb({ synced: false, syncRevision: 6, desktopRef: null })]
+				},
+				{
+					nextSince: 7,
+					reservations: [reservaWeb({ synced: false, syncRevision: 7, desktopRef: null })]
+				}
+			],
+			{
+				cursorInicial: 5,
+				reservasLocales: [{ id: 42, observaciones: MARCA_ORIGEN }],
+				ackFallos: 3
+			}
+		);
+		backend.pagos.set('web-1', pago(42));
+
+		// Primer ciclo: los tres intentos del ACK fallan y queda registrado.
+		const primero = await syncWebApi.sincronizarEventos('s-ack-reintento');
+
+		expect(primero.actualizadas).toBe(1);
+		expect(primero.errores).toHaveLength(1);
+		expect(backend.acks).toHaveLength(3);
+
+		// Segundo ciclo: la web sigue dando la reserva por no sincronizada, así
+		// que se vuelve a confirmar sin reimportarla.
+		const segundo = await syncWebApi.sincronizarEventos('s-ack-reintento');
+
+		expect(segundo.errores).toEqual([]);
+		expect(backend.acks).toHaveLength(4);
+		expect(backend.acks[3]).toMatchObject({ entityId: 'web-1', desktopRef: 'RES-FB-42' });
+		expect(backend.creadas).toHaveLength(0);
+	});
+
+	it('no reenvía el ACK de una reserva que la web ya da por sincronizada', async () => {
+		const backend = montarBackend(
+			[
+				{
+					nextSince: 7,
+					reservations: [reservaWeb({ synced: true, syncRevision: 7 })]
+				}
+			],
+			{ cursorInicial: 5, reservasLocales: [{ id: 42, observaciones: MARCA_ORIGEN }] }
+		);
+		backend.pagos.set('web-1', pago(42));
+
+		const resultado = await syncWebApi.sincronizarEventos('s-ack-sincronizada');
+
+		expect(resultado.actualizadas).toBe(1);
+		expect(backend.acks).toHaveLength(0);
 	});
 });

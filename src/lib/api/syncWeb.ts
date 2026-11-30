@@ -169,6 +169,18 @@ async function parseJsonSafe(res: Response): Promise<Record<string, unknown> | n
 	}
 }
 
+/**
+ * Tiempo máximo de una petición a la web (feed, pendientes y ACK).
+ *
+ * Sin plazo, un fetch que no responde deja el ciclo del poller en vuelo para
+ * siempre: `enCurso` no se libera y el feed deja de sincronizarse en silencio.
+ */
+export const TIMEOUT_PETICION_WEB_MS = 15_000;
+
+function senalDePlazo(): AbortSignal {
+	return AbortSignal.timeout(TIMEOUT_PETICION_WEB_MS);
+}
+
 function idReservaDesdeDesktopRef(desktopRef?: string | null): number | null {
 	if (!desktopRef) return null;
 	const m = /^RES-FB-(\d+)$/i.exec(desktopRef.trim());
@@ -255,6 +267,96 @@ async function idReservaLocalDeWeb(
 	return indice.porCodigo.get(webR.code.trim().toUpperCase()) ?? null;
 }
 
+/** Intentos del ACK a la web: el envío y dos reintentos con espera creciente. */
+const ACK_INTENTOS = 3;
+const ACK_ESPERA_MS = 250;
+
+function esperar(ms: number): Promise<void> {
+	return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Un 4xx no mejora reintentando (credencial rechazada, ruta inexistente) salvo 429. */
+function esErrorDefinitivo(status: number): boolean {
+	return status >= 400 && status < 500 && status !== 429;
+}
+
+/**
+ * Confirma a la web que la reserva ya vive en Firebird (`desktopRef RES-FB-<id>`).
+ *
+ * Ese POST es lo que pone `synced: true` en la web. Antes se enviaba una sola vez
+ * y sin mirar `res.ok`: si la respuesta era un 500 o la petición se perdía, la
+ * reserva se quedaba en `synced: false` y el ERP no volvía a intentarlo (la
+ * importación es idempotente, así que la siguiente pasada salía por la rama de
+ * «ya importada» sin ACK).
+ *
+ * Devuelve `null` si la web confirmó y el motivo del fallo si no.
+ */
+async function confirmarImportacionWeb(
+	sessionId: string,
+	webR: WebReservation,
+	idReserva: number,
+	idCliente?: number
+): Promise<string | null> {
+	let config: { url: string; token: string };
+	try {
+		config = await getSyncConfig(sessionId);
+	} catch (e) {
+		return `No se pudo leer [web_sync]: ${(e as Error).message}`;
+	}
+	if (!config.token) return 'Falta [web_sync].token en config.ini';
+
+	const cuerpo = JSON.stringify({
+		entity: 'RESERVATION',
+		entityId: webR.id,
+		desktopRef: `RES-FB-${idReserva}`,
+		...(idCliente ? { desktopCustomerId: idCliente } : {})
+	});
+
+	let ultimoError = 'sin detalle';
+	for (let intento = 1; intento <= ACK_INTENTOS; intento++) {
+		try {
+			const res = await fetch(config.url, {
+				method: 'POST',
+				headers: {
+					'Content-Type': 'application/json',
+					'x-sync-token': config.token
+				},
+				body: cuerpo,
+				signal: senalDePlazo()
+			});
+			if (res.ok) return null;
+			ultimoError = `HTTP ${res.status}`;
+			if (esErrorDefinitivo(res.status)) break;
+		} catch (e) {
+			ultimoError = (e as Error).message;
+		}
+		if (intento < ACK_INTENTOS) await esperar(ACK_ESPERA_MS * intento);
+	}
+
+	console.warn(
+		`No se pudo confirmar la reserva web ${webR.code} a la web (${ultimoError}); ` +
+			'se reintentará en el próximo evento o pasada de pendientes.'
+	);
+	return ultimoError;
+}
+
+/**
+ * Anota en el ciclo un ACK que no llegó. La reserva SÍ está importada: no se
+ * cuenta como error de importación, pero el operador debe poder verlo y la
+ * siguiente pasada de pendientes o evento la confirmará.
+ */
+function anotarAckFallido(
+	errores: string[],
+	webR: WebReservation,
+	res: { ack: boolean; ackError?: string }
+): void {
+	if (res.ack) return;
+	errores.push(
+		`${webR.code}: importada en Firebird, pero la web no confirmó el ACK ` +
+			`(${res.ackError ?? 'sin detalle'}); se reintentará`
+	);
+}
+
 export const syncWebApi = {
 	/**
 	 * Consulta cuántas reservas web están pendientes de importar en mostrador
@@ -275,7 +377,8 @@ export const syncWebApi = {
 			const res = await fetch(`${syncUrl}?pending=true`, {
 				headers: {
 					'x-sync-token': syncToken
-				}
+				},
+				signal: senalDePlazo()
 			});
 			const data = await parseJsonSafe(res);
 			if (res.ok && data?.ok) {
@@ -320,7 +423,8 @@ export const syncWebApi = {
 			}
 
 			const res = await fetch(`${syncUrl}/events?since=${since}&limit=${limit}`, {
-				headers: { 'x-sync-token': syncToken }
+				headers: { 'x-sync-token': syncToken },
+				signal: senalDePlazo()
 			});
 			const data = await parseJsonSafe(res);
 			if (!res.ok || !data?.ok) {
@@ -366,7 +470,7 @@ export const syncWebApi = {
 	importarReserva: async (
 		sessionId: string,
 		webR: WebReservation
-	): Promise<{ importada: boolean; idReserva: number }> => {
+	): Promise<{ importada: boolean; idReserva: number; ack: boolean; ackError?: string }> => {
 		const pagoExistente = await syncWebApi.obtenerPago(sessionId, webR.id);
 		// `idReserva` nulo (fila escrita por la primera pasada antigua), apuntando a
 		// una reserva ya eliminada en Firebird, o pago ausente con reserva local ya
@@ -378,7 +482,19 @@ export const syncWebApi = {
 		);
 		if (idYaImportada) {
 			await syncWebApi.guardarPago(sessionId, pagoDeReserva(webR, idYaImportada));
-			return { importada: false, idReserva: idYaImportada };
+			// La web solo trae `synced: false` cuando aún no recibió el ACK (pasada
+			// de pendientes y eventos que cambian la reserva). Volver a confirmarlo
+			// aquí es la vía de recuperación si el primer envío se perdió: el POST
+			// es idempotente en la web (fija `synced`, `syncedAt` y `desktopRef`).
+			const ackError = webR.synced
+				? null
+				: await confirmarImportacionWeb(sessionId, webR, idYaImportada);
+			return {
+				importada: false,
+				idReserva: idYaImportada,
+				ack: ackError === null,
+				...(ackError ? { ackError } : {})
+			};
 		}
 
 		// ── PASO 1: Deduplicación estricta de cliente en Firebird ──
@@ -455,28 +571,9 @@ export const syncWebApi = {
 		await syncWebApi.guardarPago(sessionId, pagoDeReserva(webR, reservaCreada.id));
 
 		// ── PASO 4: Notificar a la Web la confirmación con IDs de mostrador ──
-		try {
-			const config = await getSyncConfig(sessionId);
-			if (config.token) {
-				await fetch(config.url, {
-					method: 'POST',
-					headers: {
-						'Content-Type': 'application/json',
-						'x-sync-token': config.token
-					},
-					body: JSON.stringify({
-						entity: 'RESERVATION',
-						entityId: webR.id,
-						desktopRef: `RES-FB-${reservaCreada.id}`,
-						desktopCustomerId: idCliente
-					})
-				});
-			}
-		} catch (e) {
-			// La reserva ya está en Firebird y el pago guardado: el ACK se
-			// reintenta en el próximo evento (la importación es idempotente).
-			console.warn(`No se pudo confirmar la reserva web ${webR.code} a la web:`, e);
-		}
+		// Un fallo aquí no revierte la importación (la reserva ya está en Firebird
+		// y el token guardado): se devuelve en `ack` para que el ciclo lo registre.
+		const ackError = await confirmarImportacionWeb(sessionId, webR, reservaCreada.id, idCliente);
 
 		// Guardar en caché local los documentos digitales para consulta inmediata en mostrador
 		if (
@@ -506,7 +603,12 @@ export const syncWebApi = {
 			}
 		}
 
-		return { importada: true, idReserva: reservaCreada.id };
+		return {
+			importada: true,
+			idReserva: reservaCreada.id,
+			ack: ackError === null,
+			...(ackError ? { ackError } : {})
+		};
 	},
 
 	/**
@@ -542,6 +644,7 @@ export const syncWebApi = {
 				try {
 					const res = await syncWebApi.importarReserva(sessionId, webR);
 					if (res.importada) resultado.importadas++;
+					anotarAckFallido(resultado.errores, webR, res);
 				} catch (err) {
 					console.error(`Error importando reserva web ${webR.code}:`, err);
 					resultado.errores.push(`${webR.code}: ${(err as Error).message}`);
@@ -652,6 +755,7 @@ export const syncWebApi = {
 					const res = await syncWebApi.importarReserva(sessionId, webR);
 					if (res.importada) resultado.importadas++;
 					else resultado.actualizadas++;
+					anotarAckFallido(resultado.errores, webR, res);
 				} catch (err) {
 					resultado.ok = false;
 					resultado.errores.push(`${webR.code}: ${(err as Error).message}`);
