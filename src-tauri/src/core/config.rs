@@ -58,6 +58,9 @@ const DEFAULTS: &[(&str, &str, &str)] = &[
     // [ui]
     ("ui", "color_primario", "#1e40af"),
     ("ui", "color_fondo", "#f8fafc"),
+    // [web_sync] — Sincronización con la plataforma web (dinamorentacar.co)
+    ("web_sync", "url", "https://www.dinamorentacar.co/api/sync"),
+    ("web_sync", "token", ""),
     // [simit] — Agente de consulta automática de comparendos en SIMIT
     ("simit", "enabled", "true"),
     ("simit", "interval_hours", "2"),
@@ -197,6 +200,9 @@ pub struct AppConfig {
     // ── UI (para el frontend) ──
     pub ui_color_primario: String,
     pub ui_color_fondo: String,
+    // ── Web Sync (sección [web_sync]) ──
+    pub web_sync_url: String,
+    pub web_sync_token: String,
     // ── Backup (sección [backup]) ──
     /// Directorio de backups (relativo a data_dir o absoluto)
     pub backup_directory: PathBuf,
@@ -318,6 +324,21 @@ impl AppConfig {
             app_version: get_str(&map, "application", "version", "3.2.0"),
             ui_color_primario: get_str(&map, "ui", "color_primario", "#1e40af"),
             ui_color_fondo: get_str(&map, "ui", "color_fondo", "#f8fafc"),
+            web_sync_url: std::env::var("DINAMO_WEB_SYNC_URL")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| {
+                    get_str(
+                        &map,
+                        "web_sync",
+                        "url",
+                        "https://www.dinamorentacar.co/api/sync",
+                    )
+                }),
+            web_sync_token: std::env::var("DINAMO_WEB_SYNC_TOKEN")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| get_str(&map, "web_sync", "token", "")),
             backup_directory: PathBuf::from(get_str(&map, "backup", "directory", "Backups")),
             backup_max_copies: get_usize(&map, "backup", "max_copies", 10),
             backup_schedule_times: get_list(&map, "backup", "schedule_times"),

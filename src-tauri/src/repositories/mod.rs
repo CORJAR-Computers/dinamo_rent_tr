@@ -11,4 +11,5 @@ pub mod informe;
 pub mod mantenimiento;
 pub mod renta;
 pub mod reserva;
+pub mod sync_web;
 pub mod usuario;

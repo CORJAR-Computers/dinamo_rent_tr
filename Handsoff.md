@@ -1,6 +1,13 @@
 # Handsoff — Dinamo Rent ERP (Tauri + SvelteKit + Firebird)
 
-> Última actualización: **2026-10-05** · Estado: **todos los módulos operativos, validación verde · release v1.2.4 (asignación de vehículo en reservas por categoría o placa, guardrail dev de contrato IPC con devGuard, red de seguridad decimal_string en DTOs, suite E2E automatizada smoke:dev y CI 100% verde) · release v1.2.3 previa · auto-update activo · CI en Node 24**
+> Última actualización: **2026-11-29** · Estado: **todos los módulos operativos, validación verde · PR #48 (`feat/fase-b-sync-web`) con CI en verde (Fase B + `[web_sync]` en `config.ini`), listo para merge y release · release v1.2.4 en producción · auto-update activo · CI en Node 24**
+>
+> **Estado actual en 6 líneas (29-nov-2026):**
+> - **Web (Fase A):** desplegada en producción (`https://www.dinamorentacar.co/api/sync/events`), migraciones Neon aplicadas y sonda cada 10 min activa en Vercel Pro.
+> - **ERP (Fase B):** implementada en rama `feat/fase-b-sync-web` (**PR #48**, CI verde: `Validación` + `Smoke E2E`), migración `0029` (`WEB_RESERVA_PAGO`, `WEB_SYNC_CURSOR`) y lectura de URL/token desde `[web_sync]` en `config.ini` (sin secreto en código).
+> - **Tests:** Vitest **279/279** (30 archivos), `svelte-check` 0 errores, `eslint` 0 errores, `sync_web_integration` **3/3**.
+> - **Siguiente paso operativo:** mergear PR #48, publicar release (ver [`RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md)), configurar `[web_sync].token` en `config.ini` en mostrador y luego rotar `DESKTOP_SYNC_TOKEN` en Vercel.
+> - **Nota documental:** las entradas históricas siguientes se conservan como bitácora; los detalles de Fase B viven en [`HANDOFF_FASE_B_SYNC_WEB.md`](HANDOFF_FASE_B_SYNC_WEB.md).
 
 > **Instalación limpia validada de punta a punta (11-08, noche):** se cerró el hueco del
 > release v1.0.0 en equipos nuevos (la app se colgaba esperando una BD inexistente).
@@ -306,18 +313,24 @@ Proyecto de renta de vehículos: frontend **SvelteKit 5** (`src/`), backend **Ta
 
 | Validación                     | Resultado                                                                                                                     |
 | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
-| Vitest (frontend)              | **190/190** en 25 archivos                                                                                                    |
+| Vitest (frontend)              | **279/279** en 30 archivos                                                                                                    |
 | `npm run check` (svelte-check) | **0 errores / 0 warnings**                                                                                                    |
 | `npm run build` (vite)         | ✅                                                                                                                            |
-| `cargo test` (Rust)            | ✅ unit (32, incl. 9 del Agente SIMIT) + integraciones por módulo (comparendos ahora 4)                                       |
+| `cargo test` (Rust)            | ✅ unit + integraciones por módulo (`sync_web_integration` 3/3)                                                               |
 | `cargo check --tests`          | ✅ 0 errores                                                                                                                  |
 | `cargo clippy --lib`           | ✅ código nuevo limpio; quedan 6 warnings pre-existentes (migrations.rs ×2, informe.rs ×1, renta.rs ×2, services/renta.rs ×1) |
-| `npm run lint`                 | ✅ **0 problemas** (config corregida el 10-08 — ver §3)                                                                       |
+| `npm run lint`                 | ✅ **0 problemas**                                                                                                            |
 
 **Regla crítica de rsfbclient:** solo implementa `FromRow` para tuplas de **≤26 elementos**
 y `IntoParams` para tuplas de **≤15**. Cualquier SELECT largo debe partirse en dos consultas
 (ver `repositories/renta.rs`: `SELECT_COLS_A` + `SELECT_COLS_B`) y los INSERT usar el macro
 `params!` (posiciónal, longitud libre).
+
+> **Sincronización Web → ERP (29-nov-2026):** la Fase B (feed incremental cada 30 s, cursor en
+> Firebird, token de garantía en `WEB_RESERVA_PAGO` y lectura de `[web_sync]` desde `config.ini`)
+> quedó commiteada en `feat/fase-b-sync-web` (**PR #48**, CI en verde). Traspaso completo en
+> [`HANDOFF_FASE_B_SYNC_WEB.md`](HANDOFF_FASE_B_SYNC_WEB.md), procedimiento de release en
+> [`RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md) y resumen en §8.
 
 ---
 
@@ -1433,3 +1446,19 @@ abortada (os error 10053). Fix en el helper compartido `servidor_http` de `simit
   `TimedOut` sigue siendo el único panic legítimo.
 
 Validación: simit 14/14, 5 corridas consecutivas verdes, lib 80/80, y el CI del push en verde.
+
+---
+
+## 8. Sincronización Web → ERP — Fase B (29-nov-2026)
+
+La app consume el feed incremental de la web (`GET /api/sync/events`) cada 30 s y guarda en Firebird el
+cursor (`WEB_SYNC_CURSOR`) y el token de garantía de cada reserva web (`WEB_RESERVA_PAGO`, migración
+`0029`). El backend suma el servicio `services/sync_web.rs` (pago y cursor), su repositorio y los
+comandos `sync_web_*`; el frontend, `src/lib/api/syncWeb.ts` (feed, con respaldo al flujo clásico
+`?pending=true`), `src/lib/api/syncWebPoller.ts` (poller de 30 s, un solo ciclo en vuelo) y un banner de
+aviso en `/reservas` cuando el feed falla.
+
+**Estado: implementada y verde en local, pero SIN COMMITEAR** (8 archivos modificados + 6 nuevos sobre
+`main`) y con el Rust pendiente de compilar en esta sesión. Traspaso completo —decisiones,
+verificación, deuda y cómo probarlo— en
+[`HANDOFF_FASE_B_SYNC_WEB.md`](HANDOFF_FASE_B_SYNC_WEB.md).
