@@ -109,3 +109,10 @@ jobs:
           releaseBody: ${{ steps.changelog.outputs.changelog }}
           releaseDraft: false
           prerelease: false
+          # El formato canónico de la flota es NSIS (*-setup.exe): los equipos
+          # instalados con MSI siguen recibiendo el MSI por la clave
+          # `windows-x86_64-msi`, que se genera igual. Sin este flag, la clave
+          # genérica `windows-x86_64` apunta al MSI y un equipo NSIS que no
+          # publique su tipo de bundle (build anterior a tauri-cli 2.8.4)
+          # acabaría descargando un MSI que no puede actualizarlo.
+          updaterJsonPreferNsis: true

@@ -232,7 +232,8 @@ Get-FileHash .\DinamoRent_1.0.17_x64-setup.exe -Algorithm SHA256
 
 Si el bump cambió algo de operación (p. ej. el check de versión del exe):
 
-- [ ] `scripts/verificar-despliegue.ps1` — `Check "Version 1.0.17" ($ver -like '1.0.17*')`.
+- [ ] `scripts/verificar-despliegue.ps1` — `Check "Version 1.2.4" ($ver -like '1.2.4*')` (subir a la
+      versión del release; si no, el modo real da FALLOS en equipos bien actualizados).
 - [ ] `DEPLOYMENT_CLIENTES.md` — versión esperada e instaladores en la tabla de verificación.
 - [ ] `RESUMEN_EJECUTIVO.md` — versión estable, assets, conteos.
 - [ ] `Handsoff.md` — cabecera y nota de portada de la release nueva.

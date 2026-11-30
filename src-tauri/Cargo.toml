@@ -75,10 +75,10 @@ default = []
 dev = []
 
 [build-dependencies]
-tauri-build = { version = "2.8", features = [] }
+tauri-build = "2.8"
 
 [dependencies]
-tauri = { version = "2.13", features = [] }
+tauri = "2.13"
 tauri-plugin-log = "2.10"
 # Auto-actualización (updater) + reinicio de la app tras instalar el update.
 # - tauri-plugin-updater: chequea la release de GitHub y descarga/instala el
