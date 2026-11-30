@@ -6,6 +6,7 @@
 // poller de 30 s reanude sin volver a importar nada.
 import { invokeCmd } from './base';
 import { clienteApi } from './clientes';
+import { rentaApi } from './rentas';
 import { reservaApi } from './reservas';
 
 export interface WebReservation {
@@ -87,6 +88,11 @@ export interface SyncCicloResult {
 	actualizadas: number;
 	/** Reservas locales anuladas porque la web las canceló. */
 	canceladas: number;
+	/**
+	 * Cancelaciones web que no se aplicaron porque el mostrador tiene una renta
+	 * en curso: quedan marcadas para que alguien las revise a mano.
+	 */
+	requierenRevision: number;
 	revisadas: number;
 	cursor: number;
 	errores: string[];
@@ -154,6 +160,26 @@ async function getSyncConfig(sessionId?: string): Promise<{ url: string; token: 
 		url: storedUrl || cachedIniConfig?.url || DEFAULT_WEB_SYNC_URL,
 		token: storedToken || cachedIniConfig?.token || ''
 	};
+}
+
+/**
+ * Valor de `estadoWeb` cuando la web canceló pero la reserva local no se puede
+ * anular porque tiene una renta en curso. Se guarda en `WEB_RESERVA_PAGO` como
+ * cualquier otro estado, así que la señal queda persistida junto al vínculo.
+ */
+export const ESTADO_WEB_CANCELADA_CON_RENTA = 'CANCELADA_PENDIENTE_REVISION';
+
+/**
+ * ¿La reserva local tiene una renta en curso?
+ *
+ * Se consultan las rentas activas (`estado = Activa/Activo`) y se cruza por
+ * `idReserva`. Si la consulta falla se lanza: sin poder comprobarlo es más
+ * seguro no anular y dejar la reserva pendiente de revisión que cancelar una
+ * reserva con un contrato abierto.
+ */
+async function tieneRentaActiva(sessionId: string, idReservaLocal: number): Promise<boolean> {
+	const activas = await rentaApi.activas(sessionId);
+	return activas.some((renta) => renta.idReserva === idReservaLocal);
 }
 
 /**
@@ -915,6 +941,7 @@ export const syncWebApi = {
 			importadas: 0,
 			actualizadas: 0,
 			canceladas: 0,
+			requierenRevision: 0,
 			revisadas: 0,
 			cursor: 0,
 			errores: []
@@ -957,6 +984,7 @@ export const syncWebApi = {
 					importadas: clasica.importadas,
 					actualizadas: 0,
 					canceladas: 0,
+					requierenRevision: 0,
 					revisadas: clasica.totalPendientes,
 					cursor: cursor ?? 0,
 					errores: clasica.errores,
@@ -1007,6 +1035,21 @@ export const syncWebApi = {
 						const idLocal = await idReservaLocalDeWeb(sessionId, webR, pago?.idReserva ?? null);
 						// Nunca se importó: no hay nada que anular en el mostrador.
 						if (!idLocal) continue;
+						// Con una renta en curso la reserva no se toca: anularla dejaría al
+						// cliente con el vehículo y el contrato apuntando a una reserva
+						// cancelada. Queda marcada aparte para revisarla a mano.
+						if (await tieneRentaActiva(sessionId, idLocal)) {
+							resultado.requierenRevision++;
+							resultado.errores.push(
+								`${webR.code}: la web la canceló pero el mostrador tiene una renta ` +
+									`activa (reserva ${idLocal}); no se anuló y queda pendiente de revisión`
+							);
+							await syncWebApi.guardarPago(sessionId, {
+								...pagoDeReserva(webR, idLocal),
+								estadoWeb: ESTADO_WEB_CANCELADA_CON_RENTA
+							});
+							continue;
+						}
 						// `cancelar_reserva` es idempotente y se niega a tocar una reserva
 						// ya completada, así que un histórico no rompe el ciclo.
 						const anulada = await reservaApi.cancelar(sessionId, idLocal);

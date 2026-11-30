@@ -337,7 +337,12 @@
 			if (res.importadas > 0) {
 				toast.success(
 					`¡Sincronización exitosa! ${res.importadas} reserva(s) web importada(s).` +
-						(res.actualizadas > 0 ? ` ${res.actualizadas} pago(s) actualizado(s).` : '')
+						(res.actualizadas > 0 ? ` ${res.actualizadas} pago(s) actualizado(s).` : '') +
+						// Una cancelación web con renta en curso no se aplica: se avisa para
+						// que no quede tapada por el mensaje de éxito.
+						(res.requierenRevision > 0
+							? ` ${res.requierenRevision} cancelación(es) web con renta activa quedan pendientes de revisión.`
+							: '')
 				);
 			} else if (res.errores.length > 0) {
 				toast.error(`Hubo problemas al sincronizar: ${res.errores.join(', ')}`);

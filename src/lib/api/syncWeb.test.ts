@@ -6,7 +6,13 @@
 // reserva creaba una reserva duplicada en Firebird.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { tauri } from '../../test/tauri';
-import { syncWebApi, type AckPendienteWeb, type PagoWeb, type WebReservation } from './syncWeb';
+import {
+	ESTADO_WEB_CANCELADA_CON_RENTA,
+	syncWebApi,
+	type AckPendienteWeb,
+	type PagoWeb,
+	type WebReservation
+} from './syncWeb';
 import { ejecutarCicloSyncWeb } from './syncWebPoller';
 
 const URL_FEED = 'http://web.test/api/sync';
@@ -53,6 +59,8 @@ interface OpcionesBackend {
 	ackCuelga?: boolean;
 	/** Firebird se niega a anular (p. ej. contrato ya completado). */
 	cancelarFalla?: boolean;
+	/** Id de reserva local que tiene una renta en curso en el mostrador. */
+	rentaActivaParaReserva?: number;
 }
 
 function respuesta(cuerpo: unknown): Response {
@@ -159,6 +167,11 @@ function montarBackend(lotes: LoteFeed[], opciones: OpcionesBackend = {}): Backe
 	});
 	tauri.register('listar_clientes', () => []);
 	tauri.register('crear_cliente', () => ({ cliente: { id: 7 } }));
+	tauri.register('rentas_activas', () =>
+		opciones.rentaActivaParaReserva
+			? [{ id: 7, idReserva: opciones.rentaActivaParaReserva, estado: 'Activa' }]
+			: []
+	);
 	tauri.register('cancelar_reserva', (args: any) => {
 		if (opciones.cancelarFalla) {
 			throw new Error('No se puede cancelar una reserva ya completada.');
@@ -887,5 +900,60 @@ describe('feed — vínculo en conflicto (pago vs desktopRef de la web)', () => 
 		expect(resultado.actualizadas).toBe(1);
 		expect(backend.pagos.get('web-1')?.idReserva).toBe(99);
 		expect(backend.acks.at(-1)).toMatchObject({ desktopRef: 'RES-FB-99' });
+	});
+});
+
+describe('feed — cancelación web con renta en curso en el mostrador', () => {
+	it('no anula la reserva y la deja marcada como pendiente de revisión', async () => {
+		const backend = montarBackend(
+			[
+				{
+					nextSince: 12,
+					reservations: [reservaWeb({ status: 'CANCELADA', syncRevision: 12 })]
+				}
+			],
+			{
+				cursorInicial: 10,
+				reservasLocales: [{ id: 42, observaciones: MARCA_ORIGEN }],
+				rentaActivaParaReserva: 42
+			}
+		);
+
+		const resultado = await syncWebApi.sincronizarEventos('s-cancelada-con-renta');
+
+		// No es un fallo del ciclo, pero sí algo que alguien debe mirar.
+		expect(resultado.ok).toBe(true);
+		expect(resultado.canceladas).toBe(0);
+		expect(resultado.requierenRevision).toBe(1);
+		expect(backend.canceladas).toEqual([]);
+		expect(backend.creadas).toHaveLength(0);
+		expect(resultado.errores[0]).toContain('renta activa');
+		expect(resultado.errores[0]).toContain('pendiente de revisión');
+		// La señal queda persistida junto al vínculo, no solo en el ciclo.
+		expect(backend.pagos.get('web-1')?.estadoWeb).toBe(ESTADO_WEB_CANCELADA_CON_RENTA);
+		expect(backend.pagos.get('web-1')?.idReserva).toBe(42);
+	});
+
+	it('una renta de otra reserva no impide anular', async () => {
+		const backend = montarBackend(
+			[
+				{
+					nextSince: 12,
+					reservations: [reservaWeb({ status: 'CANCELADA', syncRevision: 12 })]
+				}
+			],
+			{
+				cursorInicial: 10,
+				reservasLocales: [{ id: 42, observaciones: MARCA_ORIGEN }],
+				rentaActivaParaReserva: 99
+			}
+		);
+
+		const resultado = await syncWebApi.sincronizarEventos('s-cancelada-otra-renta');
+
+		expect(resultado.canceladas).toBe(1);
+		expect(resultado.requierenRevision).toBe(0);
+		expect(backend.canceladas).toEqual([42]);
+		expect(backend.pagos.get('web-1')?.estadoWeb).toBe('CANCELADA');
 	});
 });
