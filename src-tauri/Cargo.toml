@@ -75,17 +75,17 @@ default = []
 dev = []
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2.8", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
-tauri-plugin-log = "2"
+tauri = { version = "2.13", features = [] }
+tauri-plugin-log = "2.10"
 # Auto-actualización (updater) + reinicio de la app tras instalar el update.
 # - tauri-plugin-updater: chequea la release de GitHub y descarga/instala el
 #   bundle firmado (ver tauri.conf.json → plugins.updater y RELEASE_CHECKLIST.md).
 # - tauri-plugin-process: `relaunch()` del frontend tras instalar.
-tauri-plugin-updater = "2"
-tauri-plugin-process = "2"
+tauri-plugin-updater = "2.14"
+tauri-plugin-process = "2.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 log = "0.4"
@@ -156,7 +156,7 @@ once_cell = "1.19"
 tempfile = "3"
 serial_test = "3"
 # Permite tauri::test::mock_builder() para probar comandos con State<AppState> real
-tauri = { version = "2", features = ["test"] }
+tauri = { version = "2.13", features = ["test"] }
 
 [profile.release]
 panic = "abort"
