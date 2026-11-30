@@ -32,8 +32,12 @@ jobs:
         with:
           bun-version: latest
 
+      # Toolchain fijada (= rust-toolchain.toml y `rust-version` de Cargo.toml):
+      # es la que exige Tauri 2.13. Con @stable, una release podia compilarse con
+      # un compilador distinto al del commit que se probo, y el binario publicado
+      # dejaba de corresponder al que valido el CI.
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.92.0
         with:
           targets: x86_64-pc-windows-msvc
 
