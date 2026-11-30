@@ -371,6 +371,7 @@
 				toast.error(
 					`Sincronización con avisos${partes.length > 0 ? ` (${partes.join('; ')})` : ''}: ${res.errores.join(', ')}`
 				);
+				for (const e of res.errores) avisosCiclo.add(e);
 			} else if (partes.length > 0) {
 				toast.success(`Sincronización: ${partes.join('; ')}.`);
 			} else if (avisoFeedWeb) {
@@ -386,6 +387,12 @@
 		}
 	}
 
+	// Avisos del ciclo ya mostrados. Un rechazo de vínculo (409) no se reintenta,
+	// así que si solo se avisara al pulsar «Sincronizar» el operador no se
+	// enteraría nunca; y un fallo transitorio no debe repetir el mismo toast cada
+	// 30 s.
+	const avisosCiclo = new Set<string>();
+
 	// Las importaciones del poller de 30 s no deben dejar la tabla desfasada. Todo
 	// ciclo (del poller o del botón) pasa por aquí, así que este es también el
 	// único sitio que refleja el estado del feed: el aviso se limpia solo con un
@@ -400,6 +407,11 @@
 			// llega del poller, o el cambio de estado aparecería solo.
 			if (res.canceladas > 0)
 				toast.info(`${res.canceladas} reserva(s) anulada(s) desde la web por cancelación.`);
+			// Lo que la web rechazó (409) o el ciclo no pudo confirmar se avisa también
+			// cuando llega del poller, una sola vez por texto.
+			const nuevos = res.errores.filter((e) => !avisosCiclo.has(e));
+			for (const e of nuevos) avisosCiclo.add(e);
+			if (nuevos.length > 0) toast.error(`Sincronización: ${nuevos.join(' | ')}`);
 		})
 	);
 

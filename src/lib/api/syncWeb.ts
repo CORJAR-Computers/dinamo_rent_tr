@@ -424,6 +424,36 @@ function esErrorDefinitivo(status: number): boolean {
 }
 
 /**
+ * Resultado de confirmar un ACK en la web.
+ *
+ * `conflicto` marca el 409: la web ya tiene ese vínculo fijado a otro valor
+ * (`desktopRef` o cliente del mostrador). Reintentarlo no lo cambia —la web
+ * compara contra lo guardado— así que el ACK no entra en la cola de pendientes:
+ * solo se avisa al operador, que es quien puede resolverlo.
+ */
+type AckResultado = { ok: true } | { ok: false; mensaje: string; conflicto: boolean };
+
+/**
+ * Motivo del rechazo, tal como lo explica la web.
+ *
+ * El 409 trae una frase con el vínculo vigente y el que llegó; perderla dejaba
+ * «HTTP 409», que no dice nada al operador.
+ */
+async function motivoDelRechazo(res: Response): Promise<string> {
+	try {
+		const crudo =
+			typeof (res as { json?: unknown }).json === 'function'
+				? await res.json()
+				: JSON.parse(await res.text());
+		const error = (crudo as { error?: unknown } | null)?.error;
+		if (typeof error === 'string' && error.trim()) return error.trim();
+	} catch {
+		// La web puede contestar 409 sin cuerpo JSON: queda el código.
+	}
+	return `HTTP ${res.status}`;
+}
+
+/**
  * Confirma a la web que la reserva ya vive en Firebird (`desktopRef RES-FB-<id>`).
  *
  * Ese POST es lo que pone `synced: true` en la web. Antes se enviaba una sola vez
@@ -439,14 +469,20 @@ async function confirmarImportacionWeb(
 	reserva: { id: string; code: string },
 	idReserva: number,
 	idCliente?: number
-): Promise<string | null> {
+): Promise<AckResultado> {
+	const fallo = (mensaje: string, conflicto = false): AckResultado => ({
+		ok: false,
+		mensaje,
+		conflicto
+	});
+
 	let config: { url: string; token: string };
 	try {
 		config = await getSyncConfig(sessionId);
 	} catch (e) {
-		return `No se pudo leer [web_sync]: ${(e as Error).message}`;
+		return fallo(`No se pudo leer [web_sync]: ${(e as Error).message}`);
 	}
-	if (!config.token) return 'Falta [web_sync].token en config.ini';
+	if (!config.token) return fallo('Falta [web_sync].token en config.ini');
 
 	const cuerpo = JSON.stringify({
 		entity: 'RESERVATION',
@@ -477,7 +513,18 @@ async function confirmarImportacionWeb(
 			});
 			if (res.ok) {
 				acksConfirmadosCiclo.add(reserva.id);
-				return null;
+				return { ok: true };
+			}
+			if (res.status === 409) {
+				// La web rechaza reasignar un vínculo que ya tiene fijado: reintentarlo
+				// da exactamente el mismo 409, así que se corta aquí y se devuelve el
+				// motivo para que el aviso llegue al operador con el vínculo vigente.
+				const mensaje = await motivoDelRechazo(res);
+				console.warn(
+					`La web rechazó el ACK de la reserva ${reserva.code}: ${mensaje} ` +
+						'No se reintenta: el vínculo solo se puede resolver a mano.'
+				);
+				return fallo(mensaje, true);
 			}
 			ultimoError = `HTTP ${res.status}`;
 			if (esErrorDefinitivo(res.status)) break;
@@ -500,7 +547,7 @@ async function confirmarImportacionWeb(
 		`No se pudo confirmar la reserva web ${reserva.code} a la web (${ultimoError}); ` +
 			'se reintentará en el próximo evento o pasada de pendientes.'
 	);
-	return ultimoError;
+	return fallo(ultimoError);
 }
 
 /**
@@ -511,12 +558,17 @@ async function confirmarImportacionWeb(
 function anotarAckFallido(
 	errores: string[],
 	webR: WebReservation,
-	res: { ack: boolean; ackError?: string }
+	res: { ack: boolean; ackError?: string; ackConflicto?: boolean }
 ): void {
 	if (res.ack) return;
+	// Un 409 no se reintenta: decir «se reintentará» prometería algo que no pasa.
 	errores.push(
-		`${webR.code}: importada en Firebird, pero la web no confirmó el ACK ` +
-			`(${res.ackError ?? 'sin detalle'}); se reintentará`
+		res.ackConflicto
+			? `${webR.code}: importada en Firebird, pero la web rechazó el ACK ` +
+					`(${res.ackError ?? 'sin detalle'}); no se reintentará y hay que ` +
+					'revisar el vínculo a mano'
+			: `${webR.code}: importada en Firebird, pero la web no confirmó el ACK ` +
+					`(${res.ackError ?? 'sin detalle'}); se reintentará`
 	);
 }
 
@@ -560,24 +612,29 @@ async function reintentarAcksPendientes(sessionId: string, errores: string[]): P
 
 	let fallidos = 0;
 	for (const ack of pendientes.slice(0, ACK_PENDIENTES_POR_CICLO)) {
-		const error = await confirmarImportacionWeb(
+		const res = await confirmarImportacionWeb(
 			sessionId,
 			{ id: ack.idWeb, code: ack.codigo },
 			ack.idReserva,
 			ack.idCliente ?? undefined
 		);
 		try {
-			if (error) {
+			if (res.ok) {
+				await syncWebApi.borrarAckPendiente(sessionId, ack.idWeb);
+			} else if (res.conflicto) {
+				// La web ya tiene el vínculo fijado a otro valor: cada ciclo volvería a
+				// recibir el mismo 409. Sale de la cola y el aviso queda visible.
+				await syncWebApi.borrarAckPendiente(sessionId, ack.idWeb);
+				errores.push(`${ack.codigo}: la web rechazó el ACK (${res.mensaje}); no se reintentará`);
+			} else {
 				fallidos++;
 				await syncWebApi.guardarAckPendiente(sessionId, {
 					idWeb: ack.idWeb,
 					codigo: ack.codigo,
 					idReserva: ack.idReserva,
 					idCliente: ack.idCliente,
-					ultimoError: error
+					ultimoError: res.mensaje
 				});
-			} else {
-				await syncWebApi.borrarAckPendiente(sessionId, ack.idWeb);
 			}
 		} catch (e) {
 			errores.push(
@@ -748,6 +805,8 @@ export const syncWebApi = {
 		idReserva: number;
 		ack: boolean;
 		ackError?: string;
+		/** La web rechazó el ACK (409): reintentarlo no lo arregla. */
+		ackConflicto?: boolean;
 		/** Vínculo ambiguo: no se importó ni se reasignó nada. */
 		conflicto?: string;
 	}> => {
@@ -778,22 +837,23 @@ export const syncWebApi = {
 			// de pendientes y eventos que cambian la reserva). Volver a confirmarlo
 			// aquí es la vía de recuperación si el primer envío se perdió: el POST
 			// es idempotente en la web (fija `synced`, `syncedAt` y `desktopRef`).
-			const ackError =
+			const ack: AckResultado =
 				webR.synced || acksConfirmadosCiclo.has(webR.id)
-					? null
+					? { ok: true }
 					: await confirmarImportacionWeb(sessionId, webR, idYaImportada);
-			if (ackError) {
+			if (!ack.ok && !ack.conflicto) {
+				// Solo lo que puede mejorar se encola: un 409 seguiría rechazándose.
 				await encolarAckFallido(
 					sessionId,
 					{ idWeb: webR.id, codigo: webR.code, idReserva: idYaImportada },
-					ackError
+					ack.mensaje
 				);
 			}
 			return {
 				importada: false,
 				idReserva: idYaImportada,
-				ack: ackError === null,
-				...(ackError ? { ackError } : {})
+				ack: ack.ok,
+				...(ack.ok ? {} : { ackError: ack.mensaje, ackConflicto: ack.conflicto })
 			};
 		}
 
@@ -873,8 +933,8 @@ export const syncWebApi = {
 		// ── PASO 4: Notificar a la Web la confirmación con IDs de mostrador ──
 		// Un fallo aquí no revierte la importación (la reserva ya está en Firebird
 		// y el token guardado): se devuelve en `ack` para que el ciclo lo registre.
-		const ackError = await confirmarImportacionWeb(sessionId, webR, reservaCreada.id, idCliente);
-		if (ackError) {
+		const ack = await confirmarImportacionWeb(sessionId, webR, reservaCreada.id, idCliente);
+		if (!ack.ok && !ack.conflicto) {
 			await encolarAckFallido(
 				sessionId,
 				{
@@ -883,7 +943,7 @@ export const syncWebApi = {
 					idReserva: reservaCreada.id,
 					idCliente
 				},
-				ackError
+				ack.mensaje
 			);
 		}
 
@@ -918,8 +978,8 @@ export const syncWebApi = {
 		return {
 			importada: true,
 			idReserva: reservaCreada.id,
-			ack: ackError === null,
-			...(ackError ? { ackError } : {})
+			ack: ack.ok,
+			...(ack.ok ? {} : { ackError: ack.mensaje, ackConflicto: ack.conflicto })
 		};
 	},
 

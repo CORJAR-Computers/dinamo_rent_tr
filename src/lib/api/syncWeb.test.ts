@@ -55,6 +55,8 @@ interface OpcionesBackend {
 	/** Primeros ACK que la web falsa rechaza (HTTP `ackStatus`) antes de aceptar. */
 	ackFallos?: number;
 	ackStatus?: number;
+	/** Texto que la web pone en `error` al rechazar el ACK (p. ej. el 409). */
+	ackMotivo?: string;
 	/** Cola de ACK pendientes con la que arranca el backend (como tras reiniciar). */
 	acksPendientes?: AckPendienteWeb[];
 	/** El ACK no responde: solo se rechaza cuando el AbortSignal lo corta. */
@@ -217,7 +219,7 @@ function montarBackend(lotes: LoteFeed[], opciones: OpcionesBackend = {}): Backe
 				return {
 					ok: false,
 					status,
-					text: async () => JSON.stringify({ ok: false, error: 'base caída' })
+					text: async () => JSON.stringify({ ok: false, error: opciones.ackMotivo ?? 'base caída' })
 				} as unknown as Response;
 			}
 			return respuesta({ ok: true });
@@ -979,5 +981,80 @@ describe('feed — cancelación web con renta en curso en el mostrador', () => {
 		expect(resultado.requierenRevision).toBe(0);
 		expect(backend.canceladas).toEqual([42]);
 		expect(backend.pagos.get('web-1')?.estadoWeb).toBe('CANCELADA');
+	});
+});
+
+describe('feed — la web rechaza el ACK con 409 (vínculo ya fijado)', () => {
+	const MOTIVO_RESERVA =
+		'La reserva WEB-ABC123 ya está vinculada a RES-FB-7. El ACK con RES-FB-42 no se aplicó.';
+
+	it('avisa con el motivo de la web, no reintenta y no lo encola', async () => {
+		const backend = montarBackend(
+			[{ nextSince: 11, reservations: [reservaWeb({ synced: false, syncRevision: 11 })] }],
+			{
+				reservasLocales: [{ id: 42, observaciones: MARCA_ORIGEN }],
+				ackFallos: 99,
+				ackStatus: 409,
+				ackMotivo: MOTIVO_RESERVA
+			}
+		);
+
+		const resultado = await syncWebApi.sincronizarEventos('s-ack-409');
+
+		// Un solo intento: reintentar un 409 daría el mismo 409.
+		expect(backend.acks).toHaveLength(1);
+		// Ni se encola ni se da por confirmado.
+		expect(backend.acksEscritos).toHaveLength(0);
+		expect(backend.acksPendientes).toHaveLength(0);
+		const aviso = resultado.errores.join(' | ');
+		expect(aviso).toContain('ya está vinculada a RES-FB-7');
+		expect(aviso).toContain('no se reintentará');
+	});
+
+	it('saca de la cola el ACK pendiente que la web rechaza con 409', async () => {
+		const backend = montarBackend([{ nextSince: 11, reservations: [] }], {
+			cursorInicial: 10,
+			acksPendientes: [
+				{
+					idWeb: 'web-1',
+					codigo: 'WEB-ABC123',
+					idReserva: 42,
+					idCliente: 7,
+					intentos: 1,
+					ultimoError: 'HTTP 503'
+				}
+			],
+			ackFallos: 99,
+			ackStatus: 409,
+			ackMotivo: 'El cliente 1020304050 ya está vinculado a 7. El ACK con 9 no se aplicó.'
+		});
+
+		const resultado = await syncWebApi.sincronizarEventos('s-cola-409');
+
+		// Reintentarlo cada 30 s gastaría peticiones para siempre: sale de la cola.
+		expect(backend.acksPendientes).toHaveLength(0);
+		expect(backend.acksEscritos).toHaveLength(0);
+		expect(backend.acks).toHaveLength(1);
+		const aviso = resultado.errores.join(' | ');
+		expect(aviso).toContain('ya está vinculado a 7');
+		expect(aviso).toContain('no se reintentará');
+	});
+
+	it('un 503 sí vuelve a la cola: solo el 409 es definitivo', async () => {
+		const backend = montarBackend(
+			[{ nextSince: 11, reservations: [reservaWeb({ synced: false, syncRevision: 11 })] }],
+			{
+				reservasLocales: [{ id: 42, observaciones: MARCA_ORIGEN }],
+				ackFallos: 3,
+				ackStatus: 503
+			}
+		);
+
+		const resultado = await syncWebApi.sincronizarEventos('s-ack-503');
+
+		expect(backend.acks).toHaveLength(3);
+		expect(backend.acksEscritos).toHaveLength(1);
+		expect(backend.acksPendientes).toHaveLength(1);
+		expect(resultado.errores.join(' | ')).toContain('se reintentará');
 	});
 });
