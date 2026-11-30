@@ -19,7 +19,9 @@ use serial_test::serial;
 use dinamo_rent_lib::core::config::AppConfig;
 use dinamo_rent_lib::core::db::{create_pool, Pool};
 use dinamo_rent_lib::core::migrations::run_migrations;
-use dinamo_rent_lib::repositories::sync_web::{AckPendiente, PagoWeb, SyncWebRepository};
+use dinamo_rent_lib::repositories::sync_web::{
+    AckPendiente, PagoWeb, SyncWebRepository, MAX_INTENTOS_ACK,
+};
 use dinamo_rent_lib::services::sync_web::SyncWebService;
 
 /// Borra el .fdb temporal al salir del scope (panic-safe).
@@ -239,6 +241,61 @@ fn cola_de_ack_es_upsert_y_se_vacia_al_confirmarse() {
     assert!(SyncWebService::listar_acks_pendientes(&mut conn)
         .expect("cola vacía")
         .is_empty());
+}
+
+#[test]
+#[serial]
+fn los_ack_agotados_salen_de_la_cola() {
+    let (pool, _limpieza) = pool_sobre_copia();
+    let mut conn = pool.get().expect("conn");
+    let id_web = "cmtest0000000000000000007";
+    let ack = AckPendiente {
+        id_web: id_web.into(),
+        codigo: "DIN-TEST-0007".into(),
+        id_reserva: 555,
+        id_cliente: None,
+        intentos: 0,
+        ultimo_error: Some("HTTP 401".into()),
+    };
+
+    // El contador lo pone el backend: nueve envíos fallidos = nueve intentos.
+    for _ in 0..(MAX_INTENTOS_ACK - 1) {
+        SyncWebService::guardar_ack_pendiente(&mut conn, ack.clone()).expect("encolar ACK");
+    }
+    let cola = SyncWebService::listar_acks_pendientes(&mut conn).expect("leer cola");
+    assert_eq!(cola.len(), 1);
+    assert_eq!(cola[0].intentos, MAX_INTENTOS_ACK - 1);
+
+    // El intento que llega al tope la deja fuera: no se reintenta más.
+    SyncWebService::guardar_ack_pendiente(&mut conn, ack.clone()).expect("encolar hasta el tope");
+    assert!(
+        SyncWebService::listar_acks_pendientes(&mut conn)
+            .expect("leer cola")
+            .is_empty(),
+        "una credencial inválida no puede reintentarse para siempre"
+    );
+
+    // La fila sigue en la tabla (se puede inspeccionar) y reencolarla no
+    // reinicia el contador.
+    let filas: Option<(i64,)> = conn
+        .query_first(
+            "SELECT COUNT(*) FROM WEB_SYNC_ACK_PENDIENTE WHERE ID_WEB = ?",
+            (id_web.to_string(),),
+        )
+        .expect("contar filas");
+    assert_eq!(filas.map(|(c,)| c).unwrap_or(0), 1);
+
+    SyncWebService::guardar_ack_pendiente(&mut conn, ack).expect("reencolar agotado");
+    assert_eq!(
+        SyncWebRepository::intentos_ack(&mut conn, id_web).expect("leer intentos"),
+        MAX_INTENTOS_ACK + 1
+    );
+
+    conn.execute(
+        "DELETE FROM WEB_SYNC_ACK_PENDIENTE WHERE ID_WEB = ?",
+        (id_web.to_string(),),
+    )
+    .expect("limpiar ACK de prueba");
 }
 
 #[test]

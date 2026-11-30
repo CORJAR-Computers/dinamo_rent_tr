@@ -39,30 +39,48 @@ function notificar(resultado: SyncCicloResult): void {
 	}
 }
 
+/** El resultado de un ciclo roto: nunca se propaga la excepción al poller. */
+function cicloFallido(e: unknown): SyncCicloResult {
+	return {
+		ok: false,
+		importadas: 0,
+		actualizadas: 0,
+		revisadas: 0,
+		cursor: 0,
+		errores: [(e as Error).message]
+	};
+}
+
 /**
- * Ejecuta un ciclo completo (feed + cursor). Nunca lanza: devuelve el resultado
- * con `ok: false` y el error del primer evento que falló.
+ * Ejecuta un ciclo completo (feed + cursor). Nunca lanza: un fallo se devuelve
+ * con `ok: false` y se notifica igual que un ciclo correcto.
+ *
+ * `enCurso` se libera en el `finally`, tanto si el ciclo termina bien como si
+ * falla (incluido un fallo síncrono del propio `sincronizarEventos`), de modo
+ * que un error no deja el poller sin volver a intentarlo nunca.
+ *
+ * Si se pide un ciclo mientras otro está en vuelo se devuelve ese mismo aunque
+ * la sesión sea distinta: Firebird y el feed son los mismos, y solapar dos
+ * importaciones es lo que duplica clientes.
  */
 export function ejecutarCicloSyncWeb(sessionId: string): Promise<SyncCicloResult> {
 	if (enCurso) return enCurso;
-	enCurso = syncWebApi
-		.sincronizarEventos(sessionId)
-		.catch((e: unknown): SyncCicloResult => ({
-			ok: false,
-			importadas: 0,
-			actualizadas: 0,
-			revisadas: 0,
-			cursor: 0,
-			errores: [(e as Error).message]
-		}))
-		.then((resultado) => {
-			notificar(resultado);
-			return resultado;
-		})
-		.finally(() => {
-			enCurso = null;
-		});
+	enCurso = ejecutarYNotificar(sessionId);
 	return enCurso;
+}
+
+async function ejecutarYNotificar(sessionId: string): Promise<SyncCicloResult> {
+	try {
+		const resultado = await syncWebApi.sincronizarEventos(sessionId);
+		notificar(resultado);
+		return resultado;
+	} catch (e) {
+		const fallo = cicloFallido(e);
+		notificar(fallo);
+		return fallo;
+	} finally {
+		enCurso = null;
+	}
 }
 
 /** ¿Está el poller corriendo? */

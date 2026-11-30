@@ -4,9 +4,10 @@
 // (`DESK-######`, anterior al ACK `RES-FB-*`). La primera pasada guardaba
 // `WEB_RESERVA_PAGO.id_reserva = NULL` y el primer evento nuevo de esa misma
 // reserva creaba una reserva duplicada en Firebird.
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { tauri } from '../../test/tauri';
 import { syncWebApi, type AckPendienteWeb, type PagoWeb, type WebReservation } from './syncWeb';
+import { ejecutarCicloSyncWeb } from './syncWebPoller';
 
 const URL_FEED = 'http://web.test/api/sync';
 const MARCA_ORIGEN =
@@ -33,6 +34,8 @@ interface BackendFalso {
 	acks: Record<string, unknown>[];
 	/** Cola persistida de ACK pendientes (simula WEB_SYNC_ACK_PENDIENTE). */
 	acksPendientes: AckPendienteWeb[];
+	/** Cuerpos que el cliente envió a `sync_web_guardar_ack_pendiente`. */
+	acksEscritos: AckPendienteWeb[];
 	fetch: ReturnType<typeof vi.fn>;
 }
 
@@ -44,6 +47,8 @@ interface OpcionesBackend {
 	ackStatus?: number;
 	/** Cola de ACK pendientes con la que arranca el backend (como tras reiniciar). */
 	acksPendientes?: AckPendienteWeb[];
+	/** El ACK no responde: solo se rechaza cuando el AbortSignal lo corta. */
+	ackCuelga?: boolean;
 }
 
 function respuesta(cuerpo: unknown): Response {
@@ -112,6 +117,7 @@ function montarBackend(lotes: LoteFeed[], opciones: OpcionesBackend = {}): Backe
 		listados: 0,
 		acks: [],
 		acksPendientes: opciones.acksPendientes ?? [],
+		acksEscritos: [],
 		fetch: vi.fn()
 	};
 
@@ -134,7 +140,11 @@ function montarBackend(lotes: LoteFeed[], opciones: OpcionesBackend = {}): Backe
 	// Cola de ACK persistida (WEB_SYNC_ACK_PENDIENTE): upsert, listado y borrado.
 	tauri.register('sync_web_listar_acks_pendientes', () => backend.acksPendientes);
 	tauri.register('sync_web_guardar_ack_pendiente', (args: any) => {
-		const ack = args.ack as AckPendienteWeb;
+		// Como el servicio Rust: el contador lo pone el backend y no se reinicia.
+		const recibido = args.ack as AckPendienteWeb;
+		backend.acksEscritos.push(recibido);
+		const previo = backend.acksPendientes.find((a) => a.idWeb === recibido.idWeb);
+		const ack = { ...recibido, intentos: (previo?.intentos ?? 0) + 1 };
 		backend.acksPendientes = [...backend.acksPendientes.filter((a) => a.idWeb !== ack.idWeb), ack];
 		return ack;
 	});
@@ -158,6 +168,13 @@ function montarBackend(lotes: LoteFeed[], opciones: OpcionesBackend = {}): Backe
 		const texto = String(url);
 		if (!texto.includes('/events')) {
 			backend.acks.push(JSON.parse(String(init?.body ?? '{}')));
+			// Como un fetch real que no responde: se queda colgado hasta que vence
+			// el plazo y el AbortSignal lo corta.
+			if (opciones.ackCuelga) {
+				return new Promise<Response>((_, rechazar) => {
+					init?.signal?.addEventListener('abort', () => rechazar(init.signal?.reason));
+				});
+			}
 			// Un ACK puede fallar en la web aunque la reserva ya esté importada.
 			if (opciones.ackFallos && backend.acks.length <= opciones.ackFallos) {
 				const status = opciones.ackStatus ?? 503;
@@ -584,6 +601,22 @@ describe('cola de ACK pendientes (WEB_SYNC_ACK_PENDIENTE)', () => {
 		expect(resultado.errores.join(' ')).toContain('ACK pendientes');
 	});
 
+	it('no reinicia el contador de intentos al reencolar', async () => {
+		const backend = montarBackend([{ nextSince: 6, reservations: [] }], {
+			cursorInicial: 5,
+			ackFallos: 99,
+			acksPendientes: [{ ...PENDIENTE, intentos: 7 }]
+		});
+
+		await syncWebApi.sincronizarEventos('s-cola-contador');
+
+		// El cliente no manda `intentos`: lo suma el backend (7 + 1), que es lo que
+		// hace valer el límite de reintentos.
+		expect(backend.acksEscritos).toHaveLength(1);
+		expect(backend.acksEscritos[0]).not.toHaveProperty('intentos');
+		expect(backend.acksPendientes[0].intentos).toBe(8);
+	});
+
 	it('un ACK que falla al importar queda en la cola para el siguiente arranque', async () => {
 		const backend = montarBackend(
 			[
@@ -632,5 +665,73 @@ describe('cola de ACK pendientes (WEB_SYNC_ACK_PENDIENTE)', () => {
 		expect(resultado.actualizadas).toBe(1);
 		expect(backend.acks).toHaveLength(1);
 		expect(backend.acksPendientes).toHaveLength(0);
+	});
+});
+
+describe('plazo de las peticiones web (AbortSignal)', () => {
+	const plazoReal = AbortSignal.timeout.bind(AbortSignal);
+
+	/** Sirve un plazo real de 15 s recortado a 10 ms: el test no espera. */
+	function plazoCorto(): void {
+		vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms?: number) =>
+			plazoReal(Math.min(ms ?? 0, 10))
+		);
+	}
+
+	/** Fetch que no responde nunca: solo se rechaza cuando vence el plazo. */
+	function fetchColgado(): ReturnType<typeof vi.fn> {
+		const fetch = vi.fn(
+			(_url: string, init?: RequestInit) =>
+				new Promise<Response>((_, rechazar) => {
+					init?.signal?.addEventListener('abort', () => rechazar(init.signal?.reason));
+				})
+		);
+		vi.stubGlobal('fetch', fetch);
+		return fetch;
+	}
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+		vi.unstubAllGlobals();
+	});
+
+	it('consultarEventos devuelve ok:false con el error cuando el feed no responde', async () => {
+		plazoCorto();
+		fetchColgado();
+
+		const res = await syncWebApi.consultarEventos(0, 100, URL_FEED, 'tok-test');
+
+		expect(res.ok).toBe(false);
+		expect(res.error).toMatch(/abort|timeout/i);
+		expect(res.reservations).toEqual([]);
+	});
+
+	it('el ACK cuenta el plazo vencido como intento fallido, reintenta y no deja el ciclo en vuelo', async () => {
+		plazoCorto();
+		const backend = montarBackend(
+			[
+				{
+					nextSince: 2,
+					reservations: [reservaWeb({ synced: false, syncRevision: 2, desktopRef: null })]
+				}
+			],
+			{ ackCuelga: true }
+		);
+
+		const resultado = await ejecutarCicloSyncWeb('s-plazo');
+
+		// La importación se completa igualmente y el ACK gastó sus tres intentos.
+		expect(resultado.importadas).toBe(1);
+		expect(backend.acks).toHaveLength(3);
+		expect(resultado.errores).toHaveLength(1);
+		expect(resultado.errores[0]).toContain('WEB-ABC123');
+		expect(resultado.errores[0]).toMatch(/abort|timeout/i);
+		// Y queda en la cola para el ciclo siguiente, no se pierde.
+		expect(backend.acksPendientes).toHaveLength(1);
+
+		// `enCurso` quedó libre: el siguiente ciclo vuelve a pedir el feed en vez de
+		// devolver la promesa de la petición colgada.
+		await ejecutarCicloSyncWeb('s-plazo');
+		expect(backend.pedidos).toHaveLength(2);
 	});
 });

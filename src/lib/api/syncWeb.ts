@@ -120,6 +120,7 @@ export interface AckPendienteWeb {
 	codigo: string;
 	idReserva: number;
 	idCliente?: number | null;
+	/** Lo cuenta el backend (solo lectura): no se envía al guardar. */
 	intentos?: number;
 	ultimoError?: string | null;
 }
@@ -190,11 +191,11 @@ async function parseJsonSafe(res: Response): Promise<Record<string, unknown> | n
  * Sin plazo, un fetch que no responde deja el ciclo del poller en vuelo para
  * siempre: `enCurso` no se libera y el feed deja de sincronizarse en silencio.
  */
-export const TIMEOUT_PETICION_WEB_MS = 15_000;
+const TIMEOUT_PETICION_WEB_MS = 15_000;
 
+/** `ms` solo lo usa el ACK, que recorta el plazo a lo que queda de presupuesto. */
 function senalDePlazo(ms: number = TIMEOUT_PETICION_WEB_MS): AbortSignal {
-	const plazo = Math.max(1, Math.min(TIMEOUT_PETICION_WEB_MS, Math.round(ms)));
-	return AbortSignal.timeout(plazo);
+	return AbortSignal.timeout(Math.max(1, Math.round(ms)));
 }
 
 /**
@@ -209,7 +210,7 @@ function senalDePlazo(ms: number = TIMEOUT_PETICION_WEB_MS): AbortSignal {
  * dejan para la pasada siguiente (la web las sigue devolviendo en
  * `synced: false`, que es justo lo que hace la re-confirmación).
  */
-export const PRESUPUESTO_ACK_CICLO_MS = 8_000;
+const PRESUPUESTO_ACK_CICLO_MS = 8_000;
 
 let presupuestoAck = PRESUPUESTO_ACK_CICLO_MS;
 
@@ -219,8 +220,8 @@ let presupuestoAck = PRESUPUESTO_ACK_CICLO_MS;
  */
 const acksConfirmadosCiclo = new Set<string>();
 
-/** El contador se reinicia en cada ciclo; entre ciclos no se arrastra deuda. */
-function reiniciarPresupuestoAck(): void {
+/** Estado de ACK por ciclo: presupuesto lleno y sin confirmaciones apuntadas. */
+function reiniciarCicloAck(): void {
 	presupuestoAck = PRESUPUESTO_ACK_CICLO_MS;
 	acksConfirmadosCiclo.clear();
 }
@@ -436,11 +437,9 @@ async function encolarAckFallido(
 	error: string
 ): Promise<void> {
 	try {
-		await syncWebApi.guardarAckPendiente(sessionId, {
-			...ack,
-			intentos: 1,
-			ultimoError: error
-		});
+		// Sin `intentos`: lo incrementa el backend, así reencolar no reinicia el
+		// contador que limita los reintentos.
+		await syncWebApi.guardarAckPendiente(sessionId, { ...ack, ultimoError: error });
 	} catch (e) {
 		console.warn(`No se pudo guardar el ACK pendiente de ${ack.codigo}:`, e);
 	}
@@ -473,8 +472,10 @@ async function reintentarAcksPendientes(sessionId: string, errores: string[]): P
 			if (error) {
 				fallidos++;
 				await syncWebApi.guardarAckPendiente(sessionId, {
-					...ack,
-					intentos: (ack.intentos ?? 0) + 1,
+					idWeb: ack.idWeb,
+					codigo: ack.codigo,
+					idReserva: ack.idReserva,
+					idCliente: ack.idCliente,
 					ultimoError: error
 				});
 			} else {
@@ -801,7 +802,7 @@ export const syncWebApi = {
 
 		try {
 			await getSyncConfig(sessionId);
-			reiniciarPresupuestoAck();
+			reiniciarCicloAck();
 			olvidarIndiceOrigenWeb();
 			const pendientesRes = await syncWebApi.consultarPendientes(customUrl, customToken);
 			if (!pendientesRes.ok || pendientesRes.reservations.length === 0) {
@@ -851,7 +852,7 @@ export const syncWebApi = {
 		let cursor: number | null = 0;
 		try {
 			await getSyncConfig(sessionId);
-			reiniciarPresupuestoAck();
+			reiniciarCicloAck();
 			cursor = await syncWebApi.leerCursor(sessionId);
 		} catch (e) {
 			resultado.ok = false;

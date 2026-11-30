@@ -10,8 +10,11 @@ import {
 	INTERVALO_POLLER_MS,
 	detenerPollerSyncWeb,
 	ejecutarCicloSyncWeb,
-	iniciarPollerSyncWeb
+	iniciarPollerSyncWeb,
+	pollerSyncWebActivo
 } from './syncWebPoller';
+
+const ARRANQUE_MS = 2_000;
 
 function ciclo(parcial: Partial<SyncCicloResult> = {}): SyncCicloResult {
 	return {
@@ -23,6 +26,19 @@ function ciclo(parcial: Partial<SyncCicloResult> = {}): SyncCicloResult {
 		errores: [],
 		...parcial
 	};
+}
+
+/** Promesa que el test resuelve a mano, para observar el ciclo en vuelo. */
+function diferido(): { promesa: Promise<SyncCicloResult>; resolver: (r: SyncCicloResult) => void } {
+	let resolver!: (resultado: SyncCicloResult) => void;
+	const promesa = new Promise<SyncCicloResult>((resolve) => {
+		resolver = resolve;
+	});
+	return { promesa, resolver };
+}
+
+function espiarCiclo() {
+	return vi.spyOn(syncWebApi, 'sincronizarEventos');
 }
 
 beforeEach(() => {
@@ -38,21 +54,21 @@ afterEach(() => {
 
 describe('ejecutarCicloSyncWeb', () => {
 	it('reutiliza el ciclo en vuelo en vez de solapar dos importaciones', async () => {
-		const pendientes: Array<(resultado: SyncCicloResult) => void> = [];
-		const espia = vi.spyOn(syncWebApi, 'sincronizarEventos').mockImplementation(
-			() =>
-				new Promise<SyncCicloResult>((resolve) => {
-					pendientes.push(resolve);
-				})
-		);
+		const enVuelo = diferido();
+		const siguiente = diferido();
+		const espia = espiarCiclo()
+			.mockReturnValueOnce(enVuelo.promesa)
+			.mockReturnValueOnce(siguiente.promesa);
 
 		const primero = ejecutarCicloSyncWeb('s-1');
 		const segundo = ejecutarCicloSyncWeb('s-1');
 
 		expect(espia).toHaveBeenCalledTimes(1);
 		expect(segundo).toBe(primero);
+		// Otro disparador (u otra sesión) tampoco solapa el ciclo en vuelo.
+		expect(ejecutarCicloSyncWeb('s-2')).toBe(primero);
 
-		pendientes[0](ciclo({ cursor: 5 }));
+		enVuelo.resolver(ciclo({ cursor: 5 }));
 		await expect(primero).resolves.toMatchObject({ ok: true, cursor: 5 });
 
 		// Liberado el ciclo, el siguiente tick vuelve a consultar el feed.
@@ -60,14 +76,13 @@ describe('ejecutarCicloSyncWeb', () => {
 
 		expect(espia).toHaveBeenCalledTimes(2);
 		expect(tercero).not.toBe(primero);
-		pendientes[1](ciclo({ cursor: 6 }));
+
+		siguiente.resolver(ciclo({ cursor: 6 }));
 		await expect(tercero).resolves.toMatchObject({ ok: true, cursor: 6 });
 	});
 
 	it('libera `enCurso` cuando el ciclo falla', async () => {
-		const espia = vi
-			.spyOn(syncWebApi, 'sincronizarEventos')
-			.mockRejectedValueOnce(new Error('sin red'));
+		const espia = espiarCiclo().mockRejectedValueOnce(new Error('sin red'));
 
 		const fallido = await ejecutarCicloSyncWeb('s-1');
 
@@ -85,9 +100,12 @@ describe('ejecutarCicloSyncWeb', () => {
 });
 
 describe('iniciarPollerSyncWeb', () => {
-	it('no consulta el feed en un tick con la ventana oculta', async () => {
+	beforeEach(() => {
 		vi.useFakeTimers();
-		const espia = vi.spyOn(syncWebApi, 'sincronizarEventos').mockResolvedValue(ciclo());
+	});
+
+	it('no consulta el feed en un tick con la ventana oculta', async () => {
+		const espia = espiarCiclo().mockResolvedValue(ciclo());
 		vi.stubGlobal('document', { hidden: true });
 
 		iniciarPollerSyncWeb(() => 's-1');
@@ -104,27 +122,31 @@ describe('iniciarPollerSyncWeb', () => {
 		expect(espia).toHaveBeenCalledWith('s-1');
 	});
 
-	it('no arranca dos pollers ni consulta sin sesión', async () => {
-		vi.useFakeTimers();
-		const espia = vi.spyOn(syncWebApi, 'sincronizarEventos').mockResolvedValue(ciclo());
+	it('no consulta sin sesión', async () => {
+		const espia = espiarCiclo().mockResolvedValue(ciclo());
 
-		iniciarPollerSyncWeb(() => null);
 		iniciarPollerSyncWeb(() => null);
 		await vi.advanceTimersByTimeAsync(INTERVALO_POLLER_MS * 2);
 
+		expect(pollerSyncWebActivo()).toBe(true);
 		expect(espia).not.toHaveBeenCalled();
+	});
 
-		detenerPollerSyncWeb();
+	it('dos arranques dejan un solo temporizador', async () => {
+		const espia = espiarCiclo().mockResolvedValue(ciclo());
 
 		iniciarPollerSyncWeb(() => 's-1');
 		iniciarPollerSyncWeb(() => 's-1');
 
-		// Dos arranques = un solo temporizador: un ciclo de arranque (2 s)…
-		await vi.advanceTimersByTimeAsync(2_000);
+		// Un ciclo de arranque (2 s)…
+		await vi.advanceTimersByTimeAsync(ARRANQUE_MS);
 		expect(espia).toHaveBeenCalledTimes(1);
 
 		// …y otro por intervalo, no dos por cada temporizador duplicado.
 		await vi.advanceTimersByTimeAsync(INTERVALO_POLLER_MS);
 		expect(espia).toHaveBeenCalledTimes(2);
+
+		detenerPollerSyncWeb();
+		expect(pollerSyncWebActivo()).toBe(false);
 	});
 });

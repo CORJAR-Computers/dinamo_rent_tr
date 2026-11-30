@@ -80,12 +80,17 @@ impl SyncWebService {
             ));
         }
 
+        // Los intentos se cuentan aquí, no en el frontend: así reencolar una
+        // reserva que ya estaba en la cola no reinicia el contador y el limite
+        // de reintentos sigue valiendo.
+        let intentos = SyncWebRepository::intentos_ack(conn, id_web)? + 1;
+
         let limpio = AckPendiente {
             id_web: id_web.chars().take(64).collect(),
             codigo: ack.codigo.trim().chars().take(32).collect(),
             id_reserva: ack.id_reserva,
             id_cliente: ack.id_cliente.filter(|id| *id > 0),
-            intentos: ack.intentos.max(0),
+            intentos,
             ultimo_error: texto(&ack.ultimo_error, 255),
         };
         SyncWebRepository::guardar_ack_pendiente(conn, &limpio)?;

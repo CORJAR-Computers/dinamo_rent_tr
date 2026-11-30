@@ -98,7 +98,8 @@ pub struct AckPendiente {
     pub id_reserva: i64,
     /// Cliente local, para vincular el maestro en la web.
     pub id_cliente: Option<i64>,
-    /// Envíos fallidos acumulados entre ciclos.
+    /// Envíos fallidos acumulados entre ciclos. Lo calcula el servicio al
+    /// guardar (el valor que envíe el frontend se ignora).
     pub intentos: i32,
     pub ultimo_error: Option<String>,
 }
@@ -115,6 +116,13 @@ pub type AckPendienteRow = (
 
 /// Cuántas filas devuelve la cola: el ciclo del poller no puede crecer sin tope.
 pub const MAX_ACKS_POR_CICLO: i64 = 200;
+
+/// Intentos antes de dejar de reintentar un ACK.
+///
+/// Una credencial inválida o una web caída mucho tiempo fallaba para siempre y
+/// el poller la reintentaba cada 30 s. Al llegar aquí la fila sigue en la tabla
+/// (se puede inspeccionar), pero sale de la cola y deja de gastar peticiones.
+pub const MAX_INTENTOS_ACK: i32 = 10;
 
 impl AckPendiente {
     fn from_row(row: AckPendienteRow) -> Self {
@@ -204,10 +212,20 @@ impl SyncWebRepository {
         let sql = format!(
             "SELECT FIRST {MAX_ACKS_POR_CICLO} ID_WEB, CODIGO, ID_RESERVA, ID_CLIENTE, \
              INTENTOS, ULTIMO_ERROR FROM WEB_SYNC_ACK_PENDIENTE \
+             WHERE COALESCE(INTENTOS, 0) < {MAX_INTENTOS_ACK} \
              ORDER BY UPDATED_AT, ID_WEB"
         );
         let filas: Vec<AckPendienteRow> = conn.query(&sql, ())?;
         Ok(filas.into_iter().map(AckPendiente::from_row).collect())
+    }
+
+    /// Intentos acumulados de un ACK (0 si la fila no existe todavía).
+    pub fn intentos_ack(conn: &mut PooledConnection, id_web: &str) -> Result<i32, AppError> {
+        let row: Option<(Option<i32>,)> = conn.query_first(
+            "SELECT INTENTOS FROM WEB_SYNC_ACK_PENDIENTE WHERE ID_WEB = ?",
+            (id_web.to_string(),),
+        )?;
+        Ok(row.and_then(|(intentos,)| intentos).unwrap_or(0))
     }
 
     /// Quita de la cola un ACK ya confirmado por la web.
