@@ -5,6 +5,7 @@
 // (`WEB_RESERVA_PAGO`) junto al cursor local (`WEB_SYNC_CURSOR`), para que el
 // poller de 30 s reanude sin volver a importar nada.
 import { invokeCmd } from './base';
+import { ENTIDAD_RESERVATION } from './syncContract';
 import { clienteApi } from './clientes';
 import { rentaApi } from './rentas';
 import { reservaApi } from './reservas';
@@ -478,6 +479,24 @@ async function motivoDelRechazo(res: Response): Promise<string> {
  *
  * Devuelve `null` si la web confirmó y el motivo del fallo si no.
  */
+/**
+ * Cuerpo del ACK de una reserva, tal como lo declara `CONTRATO_SYNC.peticion`
+ * (`contrato-sync.json`, copiado de la web). Se exporta para que el test pueda
+ * contrastar los campos con el contrato sin hablar con la web.
+ */
+export function cuerpoDelAck(
+	reserva: { id: string },
+	idReserva: number,
+	idCliente?: number
+): Record<string, unknown> {
+	return {
+		entity: ENTIDAD_RESERVATION,
+		entityId: reserva.id,
+		desktopRef: `RES-FB-${idReserva}`,
+		...(idCliente ? { desktopCustomerId: idCliente } : {})
+	};
+}
+
 async function confirmarImportacionWeb(
 	sessionId: string,
 	reserva: { id: string; code: string },
@@ -498,12 +517,7 @@ async function confirmarImportacionWeb(
 	}
 	if (!config.token) return fallo('Falta [web_sync].token en config.ini');
 
-	const cuerpo = JSON.stringify({
-		entity: 'RESERVATION',
-		entityId: reserva.id,
-		desktopRef: `RES-FB-${idReserva}`,
-		...(idCliente ? { desktopCustomerId: idCliente } : {})
-	});
+	const cuerpo = JSON.stringify(cuerpoDelAck(reserva, idReserva, idCliente));
 
 	let ultimoError = 'sin detalle';
 	for (let intento = 1; intento <= ACK_INTENTOS; intento++) {
