@@ -1078,68 +1078,54 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4ef6b89e5b37196644d8796de5268852ff179b44e96276cf4290264843743bb7"
 
 [[package]]
-name = "encoding"
-version = "0.2.33"
+name = "encoding-next"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b0d943856b990d12d3b55b359144ff341533e516d94098b1d3fc1ac666d36ec"
+checksum = "a9608b0ee6675c72999ffd7f741cce94952ced799a1db80724eab2a77791a994"
 dependencies = [
- "encoding-index-japanese",
- "encoding-index-korean",
- "encoding-index-simpchinese",
- "encoding-index-singlebyte",
- "encoding-index-tradchinese",
+ "encoding-next-index-japanese",
+ "encoding-next-index-korean",
+ "encoding-next-index-simpchinese",
+ "encoding-next-index-singlebyte",
+ "encoding-next-index-tradchinese",
+ "encoding-next-types",
 ]
 
 [[package]]
-name = "encoding-index-japanese"
-version = "1.20141219.5"
+name = "encoding-next-index-japanese"
+version = "1.20180106.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "04e8b2ff42e9a05335dbf8b5c6f7567e5591d0d916ccef4e0b1710d32a0d0c91"
-dependencies = [
- "encoding_index_tests",
-]
+checksum = "3cf1797243d6c8f00a269ec6abc8b13a3b74c30d76f2834a6e801a814204f257"
 
 [[package]]
-name = "encoding-index-korean"
-version = "1.20141219.5"
+name = "encoding-next-index-korean"
+version = "1.20180106.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4dc33fb8e6bcba213fe2f14275f0963fd16f0a02c878e3095ecfdf5bee529d81"
-dependencies = [
- "encoding_index_tests",
-]
+checksum = "f43fb584f42bbc55eae6c98ce2cb6d7f546a83eca694eb4866016dce5d9ea677"
 
 [[package]]
-name = "encoding-index-simpchinese"
-version = "1.20141219.5"
+name = "encoding-next-index-simpchinese"
+version = "1.20180106.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d87a7194909b9118fc707194baa434a4e3b0fb6a5a757c73c3adb07aa25031f7"
-dependencies = [
- "encoding_index_tests",
-]
+checksum = "d1dc69fd6a1f1c5fc2206ba488c73ab401587039539dad3d708a5074e7ae4a20"
 
 [[package]]
-name = "encoding-index-singlebyte"
-version = "1.20141219.5"
+name = "encoding-next-index-singlebyte"
+version = "1.20180106.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3351d5acffb224af9ca265f435b859c7c01537c0849754d3db3fdf2bfe2ae84a"
-dependencies = [
- "encoding_index_tests",
-]
+checksum = "e02c0bac231a1cc5f494a7d78ef01b4a2e8927d34b9b5c8436cd486dc06d9a85"
 
 [[package]]
-name = "encoding-index-tradchinese"
-version = "1.20141219.5"
+name = "encoding-next-index-tradchinese"
+version = "1.20180106.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd0e20d5688ce3cab59eb3ef3a2083a5c77bf496cb798dc6fcdb75f323890c18"
-dependencies = [
- "encoding_index_tests",
-]
+checksum = "ee153a743b1f854f1595037b8fd285c8660ebf20ccb4384b81768b6d5f65ec5c"
 
 [[package]]
-name = "encoding_index_tests"
-version = "0.1.4"
+name = "encoding-next-types"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a246d82be1c9d791c5dfde9a2bd045fc3cbba3fa2b11ad558f27d01712f00569"
+checksum = "140d4fb15765d628e2b75335e8a8697bcbb4cdd2e639130335ce09985857e50f"
 
 [[package]]
 name = "env_filter"
@@ -3080,9 +3066,9 @@ dependencies = [
 
 [[package]]
 name = "r2d2_firebird"
-version = "0.27.0"
+version = "0.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "58c20bb1f3a9a77ec3ba12a36b36232d9c8b68f54e1ae12fa29fda50802c2c44"
+checksum = "225a9827e59193b3012ac4381aeab7d36a48484b5f5609810b65adb5ac44f563"
 dependencies = [
  "r2d2",
  "rsfbclient",
@@ -3310,9 +3296,9 @@ dependencies = [
 
 [[package]]
 name = "rsfbclient"
-version = "0.27.0"
+version = "0.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a80f4335b49c476b493dbab22786fb5a25e1ebf2436e2c393b4e82cf2b9e0bb5"
+checksum = "1468bd45daede0f4583cd95f20498f25a1587987421642fd334c69f5879c649a"
 dependencies = [
  "chrono",
  "lru-cache",
@@ -3325,12 +3311,12 @@ dependencies = [
 
 [[package]]
 name = "rsfbclient-core"
-version = "0.27.0"
+version = "0.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "79df189861df4fa2be12f1d1baf902f86d65bbda63c8a7e7e259c47fe2845678"
+checksum = "3f8fc5d28fc36d6701339253cc3759b4ffe5a70ba3645ecd034f51f3480b5a00"
 dependencies = [
  "chrono",
- "encoding",
+ "encoding-next",
  "num_enum 0.5.11",
  "regex",
  "thiserror 1.0.69",
@@ -3338,9 +3324,9 @@ dependencies = [
 
 [[package]]
 name = "rsfbclient-derive"
-version = "0.27.0"
+version = "0.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73073992203fbe5925fcab44de57741ac884e6ce0114d173f4d71a585445fb2b"
+checksum = "bb2fac2e56425a29869095636422f47fc7898fa91338bff523cc701d0cf34eb4"
 dependencies = [
  "quote",
  "syn 1.0.109",
@@ -3348,9 +3334,9 @@ dependencies = [
 
 [[package]]
 name = "rsfbclient-native"
-version = "0.27.0"
+version = "0.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc6ba6cc39614329fa79d13c11cb826465a20787d283e43880d1a8e21f400f07"
+checksum = "2380e478acf0ae078069155e17d94d635b2170abeff1fdfa00feff43f4b63cde"
 dependencies = [
  "byteorder",
  "glob",
