@@ -29,6 +29,22 @@ El mostrador está detrás de NAT: la web no puede empujarle eventos. Así que e
 `?pending=true` se mantiene como respaldo: si el feed falla, el ciclo cae al flujo clásico y no deja
 el botón inservible.
 
+### Alcance del token (7-dic-2026)
+
+`x-sync-token` autentica **solo** los endpoints de sincronización: `POST {base}` (ACK),
+`GET {base}?pending=true`, `GET {base}?code=…` y `GET {base}/events`. No abre ninguna otra ruta del
+servidor web.
+
+Las tareas programadas —`/api/cron/p2p-check-pending`, `/api/cron/sync-feed-health` y
+`/api/cron/purgar-fotos`— exigen **`Authorization: Bearer $CRON_SECRET`** y responden `401` si se
+intentan disparar con el token del mostrador (separación de alcance: ese token lee reservas con PII y
+datos de tarjeta, así que no debe además ejecutar tareas que mueven pagos o purgas). Este ERP no las
+llama: las programa Vercel desde el `vercel.json` de la web.
+
+`CRON_SECRET` **no** va en `config.ini`: ese fichero viaja a cada mostrador y quedaría legible en todos
+los puestos. Si alguna vez hace falta un disparo manual, se pasa como variable de entorno puntual en
+la máquina que lo haga, nunca versionado ni en el `.ini` de los mostradores.
+
 ---
 
 ## 2. Archivos
@@ -59,8 +75,12 @@ el botón inservible.
 ## 3. Cómo funciona un ciclo
 
 1. `+layout.svelte` llama `iniciarPollerSyncWeb(() => session.token)` cuando hay sesión; primer ciclo a
-   los 2 s y luego cada `INTERVALO_POLLER_MS = 30_000`. Al cerrar sesión se detiene.
+   los 2 s y luego cada `INTERVALO_POLLER_MS = 15 * 60_000` (15 min, para que Neon vuelva a
+   dormir entre ciclos). Al cerrar sesión se detiene.
 2. El tick se omite si `document.hidden` (pestaña en segundo plano) o si no hay sesión.
+   Fuera de la ventana horaria de atención —`enVentanaPoller`, 04:30–21:30 hora local, cierre
+   exclusivo— tampoco se consulta el feed: el temporizador se reprograma para las 04:30
+   (`msHastaSiguienteDisparo`). «Sincronizar ahora» sigue funcionando a cualquier hora.
 3. **Un solo ciclo a la vez:** si un tick llega mientras el anterior sigue en vuelo, se reutiliza esa
    misma promesa en lugar de solapar importaciones que podrían duplicar clientes.
 4. `sincronizarEventos` lee el cursor (`WEB_SYNC_CURSOR`, fila `ID = 1`).
