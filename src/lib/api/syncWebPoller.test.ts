@@ -1,16 +1,21 @@
 // src/lib/api/syncWebPoller.test.ts — Tests del poller del feed Web → ERP
 //
 // Un solo ciclo a la vez (si se solapan, dos importaciones pueden duplicar
-// clientes), nada mientras la ventana está oculta y `enCurso` se libera también
-// cuando el ciclo falla: si no, un error dejaría el poller muerto para siempre.
+// clientes), nada mientras la ventana está oculta, nada fuera del horario de
+// atención (04:30–21:30) y `enCurso` se libera también cuando el ciclo falla: si
+// no, un error dejaría el poller muerto para siempre.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SyncCicloResult } from './syncWeb';
 import { syncWebApi } from './syncWeb';
 import {
+	HORA_APERTURA_POLLER,
+	HORA_CIERRE_POLLER,
 	INTERVALO_POLLER_MS,
 	detenerPollerSyncWeb,
 	ejecutarCicloSyncWeb,
+	enVentanaPoller,
 	iniciarPollerSyncWeb,
+	msHastaSiguienteDisparo,
 	pollerSyncWebActivo
 } from './syncWebPoller';
 
@@ -101,9 +106,34 @@ describe('ejecutarCicloSyncWeb', () => {
 	});
 });
 
+describe('ventana horaria', () => {
+	it('abre a las 04:30 y cierra a las 21:30 (hora local)', () => {
+		expect(HORA_APERTURA_POLLER).toEqual({ hora: 4, minuto: 30 });
+		expect(HORA_CIERRE_POLLER).toEqual({ hora: 21, minuto: 30 });
+
+		expect(enVentanaPoller(new Date('2026-12-06T04:29:59'))).toBe(false);
+		expect(enVentanaPoller(new Date('2026-12-06T04:30:00'))).toBe(true);
+		expect(enVentanaPoller(new Date('2026-12-06T13:00:00'))).toBe(true);
+		expect(enVentanaPoller(new Date('2026-12-06T21:29:59'))).toBe(true);
+		expect(enVentanaPoller(new Date('2026-12-06T21:30:00'))).toBe(false);
+		expect(enVentanaPoller(new Date('2026-12-07T03:59:00'))).toBe(false);
+	});
+
+	it('fuera de la ventana espera a la apertura, no al intervalo', () => {
+		expect(msHastaSiguienteDisparo(new Date('2026-12-06T13:00:00'))).toBe(INTERVALO_POLLER_MS);
+
+		// 22:00 → 04:30 del día siguiente: 6 h 30 min.
+		expect(msHastaSiguienteDisparo(new Date('2026-12-06T22:00:00'))).toBe(6.5 * 60 * 60_000);
+		// 03:00 → 04:30 del mismo día: 1 h 30 min.
+		expect(msHastaSiguienteDisparo(new Date('2026-12-07T03:00:00'))).toBe(1.5 * 60 * 60_000);
+	});
+});
+
 describe('iniciarPollerSyncWeb', () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
+		// Mediodía: dentro de la ventana, para que el horario no altere estos tests.
+		vi.setSystemTime(new Date(2026, 11, 6, 13, 0, 0));
 	});
 
 	it('no consulta el feed en un tick con la ventana oculta', async () => {
@@ -132,6 +162,28 @@ describe('iniciarPollerSyncWeb', () => {
 
 		expect(pollerSyncWebActivo()).toBe(true);
 		expect(espia).not.toHaveBeenCalled();
+	});
+
+	it('no consulta de noche y reanuda a las 04:30', async () => {
+		const espia = espiarCiclo().mockResolvedValue(ciclo());
+		vi.setSystemTime(new Date(2026, 11, 6, 22, 0, 0));
+
+		iniciarPollerSyncWeb(() => 's-1');
+		// Arranque (2 s) y dos horas de espera: todo cae fuera de la ventana.
+		await vi.advanceTimersByTimeAsync(2_000);
+		await vi.advanceTimersByTimeAsync(2 * 60 * 60_000);
+
+		expect(espia).not.toHaveBeenCalled();
+
+		// 22:00 + 6 h 30 min = 04:30 del día siguiente: primer ciclo del día.
+		await vi.advanceTimersByTimeAsync(4.5 * 60 * 60_000);
+
+		expect(espia).toHaveBeenCalledTimes(1);
+		expect(espia).toHaveBeenCalledWith('s-1');
+
+		// Y a partir de ahí vuelve al intervalo normal.
+		await vi.advanceTimersByTimeAsync(INTERVALO_POLLER_MS);
+		expect(espia).toHaveBeenCalledTimes(2);
 	});
 
 	it('dos arranques dejan un solo temporizador', async () => {

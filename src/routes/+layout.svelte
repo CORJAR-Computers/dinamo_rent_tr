@@ -64,10 +64,11 @@
 		void app.cargarVersion();
 	});
 
-	// ── Poller Web → ERP (Fase B): feed incremental cada 30 s ──
+	// ── Poller Web → ERP (Fase B): feed incremental cada 15 min de 04:30 a 21:30 ──
 	// Vive a nivel de layout para que las reservas y los tokens de pago sigan
 	// llegando aunque el usuario esté en otra pantalla. El cursor se persiste
-	// en Firebird, así un reinicio no reimporta lo ya aplicado.
+	// en Firebird, así un reinicio no reimporta lo ya aplicado. Fuera del
+	// horario de atención el poller duerme y se reprograma para las 04:30.
 	let pollerActivo = false;
 	$effect(() => {
 		if (session.isAuthenticated && session.token) {

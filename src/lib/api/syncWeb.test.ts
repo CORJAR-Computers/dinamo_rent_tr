@@ -564,7 +564,7 @@ describe('ACK de importarReserva a la web', () => {
 		vi.useFakeTimers();
 		try {
 			// Doce reservas con ACK siempre fallido: sin tope serían 36 intentos con
-			// sus esperas y el ciclo se comería el intervalo de 30 s del poller.
+			// sus esperas y el ciclo se comería el intervalo de 15 min del poller.
 			const reservas = Array.from({ length: 12 }, (_, i) =>
 				reservaWeb({
 					id: `web-${i}`,
@@ -1061,7 +1061,7 @@ describe('feed — la web rechaza el ACK con 409 (vínculo ya fijado)', () => {
 
 		const resultado = await syncWebApi.sincronizarEventos('s-cola-409');
 
-		// Reintentarlo cada 30 s gastaría peticiones para siempre: sale de la cola.
+		// Reintentarlo en cada ciclo gastaría peticiones para siempre: sale de la cola.
 		expect(backend.acksPendientes).toHaveLength(0);
 		expect(backend.acksEscritos).toHaveLength(0);
 		expect(backend.acks).toHaveLength(1);

@@ -3,7 +3,7 @@
 // Fase A: feed incremental `GET /api/sync/events?since=<revisión>`.
 // Fase B: el token de garantía viaja en `payment` y se persiste en Firebird
 // (`WEB_RESERVA_PAGO`) junto al cursor local (`WEB_SYNC_CURSOR`), para que el
-// poller de 30 s reanude sin volver a importar nada.
+// poller reanude sin volver a importar nada.
 import { invokeCmd } from './base';
 import { ENTIDAD_RESERVATION } from './syncContract';
 import { clienteApi } from './clientes';
@@ -286,7 +286,7 @@ function senalDePlazo(ms: number = TIMEOUT_PETICION_WEB_MS): AbortSignal {
 /**
  * Presupuesto de ACK por ciclo de sincronización.
  *
- * El poller repite cada 30 s. Cada ACK fallido gasta hasta tres intentos con
+ * El poller repite cada 15 min. Cada ACK fallido gasta hasta tres intentos con
  * sus esperas (250 + 500 ms, más el tiempo de red), así que un lote con varias
  * reservas sin confirmar alargaba el ciclo por encima del intervalo y el tick
  * siguiente llegaba con el anterior todavía en vuelo.
@@ -1079,7 +1079,7 @@ export const syncWebApi = {
 	 * El cursor SOLO avanza: un evento que falla se registra en `errores` y se
 	 * salta, pero el cursor pasa de largo igualmente. Detenerlo hacía que el
 	 * ciclo siguiente pidiera el mismo lote —y en la primera pasada, todo el
-	 * histórico— cada 30 s mientras el fallo persistiera.
+	 * histórico— en cada ciclo mientras el fallo persistiera.
 	 */
 	sincronizarEventos: async (sessionId: string): Promise<SyncCicloResult> => {
 		const resultado: SyncCicloResult = {
@@ -1143,7 +1143,7 @@ export const syncWebApi = {
 			for (const webR of eventos.reservations) {
 				resultado.revisadas++;
 				// El cursor avanza antes de procesar el evento: si falla queda saltado y
-				// el lote no se repite en cada ciclo de 30 s.
+				// el lote no se repite en cada ciclo.
 				if (typeof webR.syncRevision === 'number') {
 					cursor = Math.max(cursor ?? 0, webR.syncRevision);
 				}
@@ -1257,7 +1257,7 @@ export const syncWebApi = {
 			}
 
 			// El cursor avanza aunque algún evento haya fallado: el fallo queda en
-			// `errores` para corregirlo a mano, pero no se repite el lote cada 30 s.
+			// `errores` para corregirlo a mano, pero no se repite el lote en cada ciclo.
 			cursor = Math.max(cursor ?? 0, eventos.nextSince);
 
 			try {

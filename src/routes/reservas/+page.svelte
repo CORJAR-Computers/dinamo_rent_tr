@@ -417,11 +417,11 @@
 
 	// Avisos del ciclo ya mostrados. Un rechazo de vínculo (409) no se reintenta,
 	// así que si solo se avisara al pulsar «Sincronizar» el operador no se
-	// enteraría nunca; y un fallo transitorio no debe repetir el mismo toast cada
-	// 30 s.
+	// enteraría nunca; y un fallo transitorio no debe repetir el mismo toast en
+	// cada ciclo.
 	const avisosCiclo = new Set<string>();
 
-	// Las importaciones del poller de 30 s no deben dejar la tabla desfasada. Todo
+	// Las importaciones del poller no deben dejar la tabla desfasada. Todo
 	// ciclo (del poller o del botón) pasa por aquí, así que este es también el
 	// único sitio que refleja el estado del feed: el aviso se limpia solo con un
 	// ciclo completo, nunca con uno caído.
