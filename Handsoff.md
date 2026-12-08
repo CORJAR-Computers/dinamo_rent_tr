@@ -1,13 +1,13 @@
 # Handsoff — Dinamo Rent ERP (Tauri + SvelteKit + Firebird)
 
-> Última actualización: **2026-11-29** · Estado: **todos los módulos operativos, validación verde · PR #48 (`feat/fase-b-sync-web`) con CI en verde (Fase B + `[web_sync]` en `config.ini`), listo para merge y release · release v1.2.4 en producción · auto-update activo · CI en Node 24**
+> Última actualización: **2026-12-08** · Estado: **todos los módulos operativos, validación verde · PR #48 (`feat/fase-b-sync-web`) mergeado en `main` (`3bd12ea`): Fase B + `[web_sync]` en `config.ini` · release v1.2.4 en producción · auto-update activo · CI en Node 24**
 >
 > **Estado actual en 6 líneas (29-nov-2026):**
 >
 > - **Web (Fase A):** desplegada en producción (`https://www.dinamorentacar.co/api/sync/events`), migraciones Neon aplicadas y sonda cada 10 min activa en Vercel Pro.
 > - **ERP (Fase B):** implementada en rama `feat/fase-b-sync-web` (**PR #48**, CI verde: `Validación` + `Smoke E2E`), migración `0029` (`WEB_RESERVA_PAGO`, `WEB_SYNC_CURSOR`) y lectura de URL/token desde `[web_sync]` en `config.ini` (sin secreto en código).
 > - **Tests:** Vitest **279/279** (30 archivos), `svelte-check` 0 errores, `eslint` 0 errores, `sync_web_integration` **3/3**.
-> - **Siguiente paso operativo:** mergear PR #48, publicar release (ver [`RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md)), configurar `[web_sync].token` en `config.ini` en mostrador y luego rotar `DESKTOP_SYNC_TOKEN` en Vercel.
+> - **Siguiente paso operativo:** el PR #48 ya está en `main`; publicar la release (ver [`RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md)), configurar `[web_sync].token` en `config.ini` del mostrador (o `DINAMO_WEB_SYNC_TOKEN` en el entorno; la URL ya cae por defecto en `https://www.dinamorentacar.co/api/sync`) y luego rotar `DESKTOP_SYNC_TOKEN` en Vercel.
 > - **Nota documental:** las entradas históricas siguientes se conservan como bitácora; los detalles de Fase B viven en [`HANDOFF_FASE_B_SYNC_WEB.md`](HANDOFF_FASE_B_SYNC_WEB.md).
 
 > **Instalación limpia validada de punta a punta (11-08, noche):** se cerró el hueco del
