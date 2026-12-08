@@ -1,11 +1,11 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { ApiError, empresaApi, type EmpresaConfig } from '$lib/api';
-	import { toast } from '$lib/stores/toast.svelte';
-	import { empresa } from '$lib/stores/empresa.svelte';
-	import { sid } from '$lib/stores/session.svelte';
-	import { guardRole, guardSesion, haySesion } from '$lib/utils/guards';
-	import FormField from '$lib/components/FormField.svelte';
+	import { ApiError, empresaApi, type EmpresaConfig } from '#lib/api.ts';
+	import { toast } from '#lib/stores/toast.svelte.ts';
+	import { empresa } from '#lib/stores/empresa.svelte.ts';
+	import { sid } from '#lib/stores/session.svelte.ts';
+	import { guardRole, guardSesion, haySesion } from '#lib/utils/guards.ts';
+	import FormField from '#lib/components/FormField.svelte';
 
 	let cargando = $state(true);
 	let guardando = $state(false);

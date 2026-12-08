@@ -15,21 +15,21 @@
 		type ResultadoSincronizacion,
 		type EventoProgresoSimit,
 		type EventoLogSimit
-	} from '$lib/api';
+	} from '#lib/api.ts';
 	import type ExcelJS from 'exceljs';
-	import { session } from '$lib/stores/session.svelte';
-	import { toast } from '$lib/stores/toast.svelte';
-	import { formatCOP, formatContrato, formatDate, formatLocalDateISO } from '$lib/utils/format';
-	import { guardSesion, haySesion } from '$lib/utils/guards';
-	import DataTable from '$lib/components/DataTable.svelte';
-	import Modal from '$lib/components/Modal.svelte';
-	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
-	import SearchSelect, { type SearchSelectOpcion } from '$lib/components/SearchSelect.svelte';
-	import FormField from '$lib/components/FormField.svelte';
-	import OrdenComparendo from '$lib/components/reports/OrdenComparendo.svelte';
-	import AvisoImpresion from '$lib/components/AvisoImpresion.svelte';
-	import Icon from '$lib/components/Icon.svelte';
-	import { imprimirDocumento } from '$lib/utils/imprimir';
+	import { session } from '#lib/stores/session.svelte.ts';
+	import { toast } from '#lib/stores/toast.svelte.ts';
+	import { formatCOP, formatContrato, formatDate, formatLocalDateISO } from '#lib/utils/format.ts';
+	import { guardSesion, haySesion } from '#lib/utils/guards.ts';
+	import DataTable from '#lib/components/DataTable.svelte';
+	import Modal from '#lib/components/Modal.svelte';
+	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
+	import SearchSelect, { type SearchSelectOpcion } from '#lib/components/SearchSelect.svelte';
+	import FormField from '#lib/components/FormField.svelte';
+	import OrdenComparendo from '#lib/components/reports/OrdenComparendo.svelte';
+	import AvisoImpresion from '#lib/components/AvisoImpresion.svelte';
+	import Icon from '#lib/components/Icon.svelte';
+	import { imprimirDocumento } from '#lib/utils/imprimir.ts';
 
 	const sid = () => session.token ?? '';
 

@@ -10,26 +10,29 @@
 		type ReservaDatos,
 		type ClienteConPii,
 		type Auto,
-		type BusinessLists
-	} from '$lib/api';
-	import { ejecutarCicloSyncWeb, suscribirCicloSyncWeb } from '$lib/api/syncWebPoller';
-	import { session } from '$lib/stores/session.svelte';
-	import { businessLists } from '$lib/stores/business.svelte';
-	import { toast } from '$lib/stores/toast.svelte';
-	import { formatCOP, formatDate, formatLocalDateISO } from '$lib/utils/format';
-	import { calcularDiasHoras } from '$lib/utils/calcularDiasHoras';
-	import { guardSesion, haySesion } from '$lib/utils/guards';
-	import DataTable from '$lib/components/DataTable.svelte';
-	import Modal from '$lib/components/Modal.svelte';
-	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
-	import FormField from '$lib/components/FormField.svelte';
-	import SearchSelect, { type SearchSelectOpcion } from '$lib/components/SearchSelect.svelte';
-	import ClienteFormModal from '$lib/components/ClienteFormModal.svelte';
-	import DocumentosDigitalizadosModal from '$lib/components/DocumentosDigitalizadosModal.svelte';
-	import OrdenReserva from '$lib/components/reports/OrdenReserva.svelte';
-	import AvisoImpresion from '$lib/components/AvisoImpresion.svelte';
-	import Icon from '$lib/components/Icon.svelte';
-	import { imprimirDocumento } from '$lib/utils/imprimir';
+		type BusinessLists,
+		type PagoWeb,
+		type CancelacionWebNoAplicada,
+		ESTADO_WEB_CANCELADA_CON_RENTA
+	} from '#lib/api.ts';
+	import { ejecutarCicloSyncWeb, suscribirCicloSyncWeb } from '#lib/api/syncWebPoller.ts';
+	import { session } from '#lib/stores/session.svelte.ts';
+	import { businessLists } from '#lib/stores/business.svelte.ts';
+	import { toast } from '#lib/stores/toast.svelte.ts';
+	import { formatCOP, formatDate, formatLocalDateISO } from '#lib/utils/format.ts';
+	import { calcularDiasHoras } from '#lib/utils/calcularDiasHoras.ts';
+	import { guardSesion, haySesion } from '#lib/utils/guards.ts';
+	import DataTable from '#lib/components/DataTable.svelte';
+	import Modal from '#lib/components/Modal.svelte';
+	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
+	import FormField from '#lib/components/FormField.svelte';
+	import SearchSelect, { type SearchSelectOpcion } from '#lib/components/SearchSelect.svelte';
+	import ClienteFormModal from '#lib/components/ClienteFormModal.svelte';
+	import DocumentosDigitalizadosModal from '#lib/components/DocumentosDigitalizadosModal.svelte';
+	import OrdenReserva from '#lib/components/reports/OrdenReserva.svelte';
+	import AvisoImpresion from '#lib/components/AvisoImpresion.svelte';
+	import Icon from '#lib/components/Icon.svelte';
+	import { imprimirDocumento } from '#lib/utils/imprimir.ts';
 	import { goto } from '$app/navigation';
 
 	const sid = () => session.token ?? '';
@@ -38,6 +41,12 @@
 	let proximas = $state<Reserva[]>([]);
 	let clientes = $state<ClienteConPii[]>([]);
 	let autos = $state<Auto[]>([]);
+	// Token de garantía de cada reserva web, por `idReserva` local. Sin esto el
+	// operador no sabe si el cobro es posible antes de prometerlo.
+	let pagosWeb = $state<Record<number, PagoWeb>>({});
+	// Cancelaciones web que el mostrador no pudo aplicar (renta activa, rechazo):
+	// solo están en la bitácora, así que se muestran aquí o no se ven.
+	let cancelacionesWeb = $state<CancelacionWebNoAplicada[]>([]);
 	// TAREA 3.2 (Bloque 3 — Performance): `lists` se sirve desde el store
 	// global `businessLists` (cache TTL 5 min, invalidable).
 	const lists = $derived<BusinessLists | null>(businessLists.lists);
@@ -302,15 +311,47 @@
 		if (!haySesion()) return;
 		loading = true;
 		try {
-			reservas = await reservaApi.listar(
-				sid(),
-				busqueda.trim() || undefined,
-				estadoFiltro || undefined
-			);
+			const [filas] = await Promise.all([
+				reservaApi.listar(sid(), busqueda.trim() || undefined, estadoFiltro || undefined),
+				// El vínculo con la web va en paralelo: si falla, la tabla se pinta
+				// igual y solo la columna de garantía queda vacía.
+				cargarPagosWeb()
+			]);
+			reservas = filas;
 		} catch (e) {
 			toast.error(e instanceof ApiError ? e.message : 'No se pudieron cargar las reservas.');
 		} finally {
 			loading = false;
+		}
+	}
+
+	/** Recarga los tokens de garantía y los indexa por reserva local. */
+	async function cargarPagosWeb() {
+		if (!haySesion()) return;
+		try {
+			const pagos = await syncWebApi.listarPagos(sid());
+			const indexado: Record<number, PagoWeb> = {};
+			for (const p of pagos) {
+				if (p.idReserva) indexado[p.idReserva] = p;
+			}
+			pagosWeb = indexado;
+		} catch {
+			pagosWeb = {};
+		}
+	}
+
+	/**
+	 * Cancelaciones web que el mostrador no aplicó (renta activa o rechazo).
+	 *
+	 * El espejo del pago dice `CANCELADA`, pero la reserva sigue viva: sin este
+	 * listado el operador solo lo sabría si lee el toast del ciclo.
+	 */
+	async function cargarCancelacionesWeb() {
+		if (!haySesion()) return;
+		try {
+			cancelacionesWeb = await syncWebApi.cancelacionesNoAplicadas(sid(), 20);
+		} catch {
+			cancelacionesWeb = [];
 		}
 	}
 
@@ -334,21 +375,39 @@
 		sincronizandoWeb = true;
 		try {
 			const res = await ejecutarCicloSyncWeb(sid());
-			if (res.importadas > 0) {
-				toast.success(
-					`¡Sincronización exitosa! ${res.importadas} reserva(s) web importada(s).` +
-						(res.actualizadas > 0 ? ` ${res.actualizadas} pago(s) actualizado(s).` : '')
+			// El ciclo también anula reservas cuando la web cancela: si no se
+			// muestra, el cambio ocurre sin que nadie lo vea.
+			const partes: string[] = [];
+			if (res.importadas > 0) partes.push(`${res.importadas} reserva(s) web importada(s)`);
+			if (res.actualizadas > 0) partes.push(`${res.actualizadas} pago(s) actualizado(s)`);
+			if (res.canceladas > 0)
+				partes.push(`${res.canceladas} reserva(s) anulada(s) por cancelación en la web`);
+			// Una cancelación con renta en curso no se aplica: queda para revisión.
+			if (res.requierenRevision > 0)
+				partes.push(
+					`${res.requierenRevision} cancelación(es) con renta activa pendiente(s) de revisión`
 				);
-			} else if (res.errores.length > 0) {
-				toast.error(`Hubo problemas al sincronizar: ${res.errores.join(', ')}`);
-			} else if (res.actualizadas > 0) {
-				toast.info(`Tokens de pago actualizados en ${res.actualizadas} reserva(s) web.`);
+
+			if (res.errores.length > 0) {
+				toast.error(
+					`Sincronización con avisos${partes.length > 0 ? ` (${partes.join('; ')})` : ''}: ${res.errores.join(', ')}`
+				);
+				for (const e of res.errores) avisosCiclo.add(e);
+			} else if (partes.length > 0) {
+				toast.success(`Sincronización: ${partes.join('; ')}.`);
 			} else if (avisoFeedWeb) {
 				toast.error('No se pudo consultar el feed de eventos de la web; ver el aviso en pantalla.');
 			} else {
 				toast.info('Todo al día: no hay reservas web nuevas.');
 			}
-			await Promise.all([cargar(), cargarProximas(), verificarPendientesWeb()]);
+			await Promise.all([
+				cargar(),
+				cargarProximas(),
+				verificarPendientesWeb(),
+				// El panel de cancelaciones no depende de los filtros: se recarga con el
+				// ciclo y no en cada búsqueda.
+				cargarCancelacionesWeb()
+			]);
 		} catch (e) {
 			toast.error(e instanceof Error ? e.message : 'Error al conectar con el servidor web.');
 		} finally {
@@ -356,7 +415,13 @@
 		}
 	}
 
-	// Las importaciones del poller de 30 s no deben dejar la tabla desfasada. Todo
+	// Avisos del ciclo ya mostrados. Un rechazo de vínculo (409) no se reintenta,
+	// así que si solo se avisara al pulsar «Sincronizar» el operador no se
+	// enteraría nunca; y un fallo transitorio no debe repetir el mismo toast en
+	// cada ciclo.
+	const avisosCiclo = new Set<string>();
+
+	// Las importaciones del poller no deben dejar la tabla desfasada. Todo
 	// ciclo (del poller o del botón) pasa por aquí, así que este es también el
 	// único sitio que refleja el estado del feed: el aviso se limpia solo con un
 	// ciclo completo, nunca con uno caído.
@@ -364,8 +429,22 @@
 		suscribirCicloSyncWeb((res) => {
 			if (res.feedFallido) avisoFeedWeb = res.feedFallido;
 			else if (res.ok) avisoFeedWeb = null;
-			if (res.importadas > 0)
-				void Promise.all([cargar(), cargarProximas(), verificarPendientesWeb()]);
+			if (res.importadas > 0 || res.canceladas > 0 || res.requierenRevision > 0)
+				void Promise.all([
+					cargar(),
+					cargarProximas(),
+					verificarPendientesWeb(),
+					cargarCancelacionesWeb()
+				]);
+			// La anulación la hizo el ciclo y no el usuario: se avisa también cuando
+			// llega del poller, o el cambio de estado aparecería solo.
+			if (res.canceladas > 0)
+				toast.info(`${res.canceladas} reserva(s) anulada(s) desde la web por cancelación.`);
+			// Lo que la web rechazó (409) o el ciclo no pudo confirmar se avisa también
+			// cuando llega del poller, una sola vez por texto.
+			const nuevos = res.errores.filter((e) => !avisosCiclo.has(e));
+			for (const e of nuevos) avisosCiclo.add(e);
+			if (nuevos.length > 0) toast.error(`Sincronización: ${nuevos.join(' | ')}`);
 		})
 	);
 
@@ -389,6 +468,7 @@
 		//    4 round-trips en paralelo en vez de 4 secuenciales.
 		await Promise.all([
 			verificarPendientesWeb(),
+			cargarCancelacionesWeb(),
 			businessLists.ensure(sid()).catch(() => null),
 			clienteApi
 				.listar(sid())
@@ -556,6 +636,57 @@
 		return 'bg-text-secondary/10 text-text-secondary border-text-secondary/25';
 	}
 
+	/** Fecha legible de una vigencia ISO (date o datetime). */
+	function fechaToken(iso: string): string {
+		const d = new Date(iso.length === 10 ? `${iso}T00:00:00` : iso);
+		if (Number.isNaN(d.getTime())) return iso;
+		return d.toLocaleDateString('es-CO', { day: '2-digit', month: 'short', year: 'numeric' });
+	}
+
+	/** Días que le quedan al token (negativo = ya venció; null = sin fecha). */
+	function diasToken(iso: string | null): number | null {
+		if (!iso) return null;
+		const t = Date.parse(iso.length === 10 ? `${iso}T23:59:59` : iso);
+		if (Number.isNaN(t)) return null;
+		return Math.floor((t - Date.now()) / 86_400_000);
+	}
+
+	/**
+	 * Estado del token de garantía de una reserva web.
+	 *
+	 * El operador necesita saber si el cobro es posible ANTES de prometerlo: un
+	 * token vencido o rechazado no se puede cobrar aunque la reserva siga viva.
+	 */
+	function garantiaDe(p: PagoWeb) {
+		const estado = (p.tokenStatus ?? '').trim().toUpperCase();
+		const dias = diasToken(p.tokenValidUntil);
+		const aprobado = estado === 'OK' || estado === 'APPROVED' || estado === 'ACTIVE';
+		const cobrable = aprobado && (dias === null || dias >= 0);
+
+		let titulo: string;
+		if (!estado) titulo = 'Sin token';
+		else if (!aprobado) titulo = estado.charAt(0) + estado.slice(1).toLowerCase();
+		else if (dias !== null && dias < 0) titulo = 'Token vencido';
+		else titulo = 'Cobrable';
+
+		const detalle =
+			!p.tokenValidUntil || dias === null
+				? 'sin fecha de vigencia'
+				: dias < 0
+					? `venció el ${fechaToken(p.tokenValidUntil)}`
+					: dias === 0
+						? 'vence hoy'
+						: dias === 1
+							? 'vence mañana'
+							: `vence en ${dias} días`;
+
+		const clases = cobrable
+			? 'bg-estado-activo/10 text-estado-activo border-estado-activo/30'
+			: 'bg-peligro/10 text-peligro border-peligro/30';
+
+		return { cobrable, titulo, detalle, clases };
+	}
+
 	function fmtHora(h: string | null): string {
 		if (!h) return '—';
 		const [hh, mm] = h.split(':');
@@ -571,6 +702,7 @@
 		{ key: 'recogida', header: 'Recogida' },
 		{ key: 'retorno', header: 'Retorno' },
 		{ key: 'financiero', header: 'Total / Abono' },
+		{ key: 'garantia', header: 'Garantía web' },
 		{ key: 'estado', header: 'Estado' },
 		{ key: 'acciones', header: '', align: 'right' as const }
 	];
@@ -665,6 +797,39 @@
 			<p class="mt-0.5">
 				Se está sincronizando con el flujo clásico de pendientes, que no avisa de tokens renovados o
 				vencidos. Detalle: {avisoFeedWeb}
+			</p>
+		</div>
+	{/if}
+
+	<!-- Cancelaciones web sin aplicar: la web anuló la reserva pero el mostrador no
+	     (renta activa o rechazo), así que la reserva sigue viva. Es el único sitio
+	     donde ese caso se ve sin entrar a /auditoria. -->
+	{#if cancelacionesWeb.length > 0}
+		<div class="rounded-xl border border-alerta/30 bg-alerta/5 px-4 py-3">
+			<div class="flex items-center gap-2 mb-2">
+				<span class="w-2 h-2 rounded-full bg-alerta"></span>
+				<h3 class="text-xs font-bold uppercase tracking-wider text-alerta">
+					Cancelaciones web sin aplicar ({cancelacionesWeb.length})
+				</h3>
+			</div>
+			<ul class="space-y-1.5">
+				{#each cancelacionesWeb as c}
+					<li class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs">
+						<span
+							class="font-bold text-primary tabular-nums"
+							title="Reserva local que la web pidió anular"
+						>
+							#{String(c.idReserva).padStart(4, '0')}
+						</span>
+						<span class="text-text-secondary">{c.codigo}</span>
+						<span class="text-alerta">· {c.motivo}</span>
+						<span class="text-text-secondary/70 ms-auto tabular-nums">{c.fecha.slice(0, 16)}</span>
+					</li>
+				{/each}
+			</ul>
+			<p class="mt-2 text-[11px] text-text-secondary">
+				La web canceló estas reservas y el mostrador no las anuló: revísalas a mano antes de
+				entregar o cobrar el vehículo.
 			</p>
 		</div>
 	{/if}
@@ -826,6 +991,45 @@
 						<p class="font-bold text-text-primary tabular-nums">{formatCOP(r.total)}</p>
 						<p class="text-xs text-text-secondary tabular-nums">Abono: {formatCOP(r.abono)}</p>
 					</div>
+				{:else if col.key === 'garantia'}
+					{@const pago = pagosWeb[r.id]}
+					{#if !pago}
+						<span
+							class="text-xs text-text-secondary/60"
+							title="Reserva sin token de garantía de la web">—</span
+						>
+					{:else}
+						{@const g = garantiaDe(pago)}
+						<div class="flex flex-col items-start gap-1">
+							<span
+								class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap {g.clases}"
+								title={`Token de garantía PlacetoPay de la reserva web ${pago.codigo}: ${pago.tokenStatus ?? 'sin estado'}`}
+							>
+								<span class="w-1.5 h-1.5 rounded-full bg-current opacity-70"></span>
+								{g.titulo}
+							</span>
+							<span class="text-[11px] text-text-secondary whitespace-nowrap">{g.detalle}</span>
+							{#if pago.estadoWeb === ESTADO_WEB_CANCELADA_CON_RENTA}
+								<span
+									class="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-bold bg-alerta/15 text-alerta border border-alerta/30 whitespace-nowrap"
+									title="La web la canceló, pero hay una renta activa: no se anuló y queda pendiente de revisión"
+								>
+									Cancelada web · revisar
+								</span>
+							{:else if pago.estadoWeb === 'CANCELADA'}
+								<span
+									class="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-bold bg-peligro/15 text-peligro border border-peligro/30 whitespace-nowrap"
+									title="Cancelada en la web"
+								>
+									Cancelada web
+								</span>
+							{:else if pago.estadoWeb}
+								<span class="text-[10px] uppercase tracking-wide text-text-secondary/70">
+									{pago.estadoWeb}
+								</span>
+							{/if}
+						</div>
+					{/if}
 				{:else if col.key === 'estado'}
 					<span
 						class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap {estadoClases(

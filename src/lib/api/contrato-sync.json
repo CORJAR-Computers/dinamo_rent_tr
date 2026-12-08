@@ -1,0 +1,33 @@
+{
+	"version": 1,
+	"endpoint": "POST /api/sync",
+	"entidades": ["RESERVATION", "CUSTOMER"],
+	"peticion": {
+		"entity": "RESERVATION | CUSTOMER",
+		"entityId": "id de la fila en la web",
+		"desktopRef": "opcional · RES-FB-<id> · solo RESERVATION",
+		"desktopCustomerId": "opcional · entero positivo · id del cliente en Firebird"
+	},
+	"estadosReserva": ["PENDIENTE", "CONFIRMADA", "PAGADA", "EN_CURSO", "FINALIZADA", "CANCELADA"],
+	"estadosOperativos": ["CONFIRMADA", "PAGADA", "PENDIENTE"],
+	"estadosFeed": ["CONFIRMADA", "PAGADA", "PENDIENTE", "CANCELADA"],
+	"respuestas": {
+		"200": {
+			"RESERVATION": ["ok", "message", "desktopRef", "desktopCustomerId"],
+			"CUSTOMER": ["ok", "message", "desktopCustomerId"]
+		},
+		"400": ["ok", "error"],
+		"401": ["ok", "error"],
+		"404": ["ok", "error"],
+		"409": {
+			"RESERVATION": ["ok", "error", "desktopRef", "expectedDesktopRef", "receivedDesktopRef"],
+			"CUSTOMER": [
+				"ok",
+				"error",
+				"desktopCustomerId",
+				"expectedDesktopCustomerId",
+				"receivedDesktopCustomerId"
+			]
+		}
+	}
+}

@@ -7,7 +7,7 @@
 // se conserva el branding estático por defecto (fallbacks ajustables por marca:
 // el clon comercial usa DynaRent).
 
-import { empresaApi, type EmpresaConfig } from '$lib/api';
+import { empresaApi, type EmpresaConfig } from '#lib/api.ts';
 
 /** Branding por defecto cuando la empresa aún no configuró nada. */
 export const FALLBACK_NOMBRE = 'Dinamo Rent A Car';

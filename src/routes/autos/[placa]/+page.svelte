@@ -1,12 +1,12 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
-	import { autoApi, comparendoApi, rentaApi, ApiError, type Auto } from '$lib/api';
-	import { sid } from '$lib/stores/session.svelte';
-	import { toast } from '$lib/stores/toast.svelte';
-	import { formatCOP, formatContrato, formatDate } from '$lib/utils/format';
-	import { guardSesion } from '$lib/utils/guards';
-	import { construirTimelineVehiculo, type TimelineVehiculo } from '$lib/utils/timelineVehiculo';
+	import { autoApi, comparendoApi, rentaApi, ApiError, type Auto } from '#lib/api.ts';
+	import { sid } from '#lib/stores/session.svelte.ts';
+	import { toast } from '#lib/stores/toast.svelte.ts';
+	import { formatCOP, formatContrato, formatDate } from '#lib/utils/format.ts';
+	import { guardSesion } from '#lib/utils/guards.ts';
+	import { construirTimelineVehiculo, type TimelineVehiculo } from '#lib/utils/timelineVehiculo.ts';
 
 	const placa = $derived(String(page.params.placa ?? '').toUpperCase());
 
