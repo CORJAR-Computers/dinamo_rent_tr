@@ -48,6 +48,28 @@ describe('contrato de /api/sync — copia del ERP', () => {
 		expect(CONTRATO_SYNC.respuestas['409'].CUSTOMER).toContain('error');
 	});
 
+	it('el ACK de la devolución añade `returnedAt`, declarado en la petición', () => {
+		const cuerpo = cuerpoDelAck({ id: 'web-1' }, 42, 7, '2026-12-11T20:30:00.000Z');
+
+		expect(cuerpo.returnedAt).toBe('2026-12-11T20:30:00.000Z');
+		expect(CONTRATO_SYNC.peticion).toHaveProperty('returnedAt');
+		// Las claves del cuerpo siguen siendo solo las declaradas.
+		expect(Object.keys(cuerpo).sort()).toEqual([
+			'desktopCustomerId',
+			'desktopRef',
+			'entity',
+			'entityId',
+			'returnedAt'
+		]);
+	});
+
+	it('los errores de la devolución declaran `codigo`', () => {
+		// Es lo único que distingue un rechazo definitivo de la devolución de un
+		// error genérico: sin él, 400 y 409 solo dicen «error».
+		expect(CONTRATO_SYNC.respuestas['400_DEVOLUCION']).toContain('codigo');
+		expect(CONTRATO_SYNC.respuestas['409'].RESERVATION_DEVOLUCION).toContain('codigo');
+	});
+
 	it.skipIf(!existsSync(RUTA_WEB))('la copia del ERP es idéntica a la de la web', () => {
 		const web = JSON.parse(readFileSync(RUTA_WEB, 'utf8'));
 

@@ -17,7 +17,9 @@
 		type ClienteConPii,
 		type Auto,
 		type BusinessLists,
-		type Reserva
+		type Reserva,
+		confirmarDevolucionWeb,
+		instanteDevolucion
 	} from '#lib/api.ts';
 	import { sid, session } from '#lib/stores/session.svelte.ts';
 	import { businessLists } from '#lib/stores/business.svelte.ts';
@@ -567,10 +569,37 @@
 			toast.success(`Renta #${cerrandoId} cerrada (saldo ${formatCOP(cerrada.saldoPendiente)}).`);
 			cerrandoId = null;
 			await cargar();
+			// La devolución real se confirma a la web después de que Firebird la acepte.
+			await confirmarDevolucionEnWeb(cerrada);
 		} catch (e) {
 			cierreError = e instanceof ApiError ? e.message : 'No se pudo cerrar la renta.';
 		} finally {
 			cerrando = false;
+		}
+	}
+
+	/**
+	 * Confirma a la web la devolución real (`returnedAt`) de la reserva que originó
+	 * la renta. Sin reserva web no hay nada que confirmar; si la web rechaza el
+	 * instante (inválido, futuro o ya fijado con otro valor) la renta queda cerrada
+	 * igual y el aviso lleva el `codigo` del contrato para que se pueda corregir.
+	 */
+	async function confirmarDevolucionEnWeb(renta: Renta) {
+		if (!renta.idReserva) return;
+		const returnedAt = instanteDevolucion(
+			renta.fechaDevolucionReal ?? cierre.fechaDevolucionReal,
+			renta.horaDevolucionReal ?? cierre.horaDevolucionReal
+		);
+		if (!returnedAt) return;
+		try {
+			const res = await confirmarDevolucionWeb(sid(), renta.idReserva, returnedAt);
+			if (res.estado === 'rechazada') {
+				toast.warning(
+					`La web no confirmó la devolución${res.codigo ? ` (${res.codigo})` : ''}: ${res.mensaje}`
+				);
+			}
+		} catch (e) {
+			toast.warning(`No se pudo confirmar la devolución en la web: ${(e as Error).message}`);
 		}
 	}
 

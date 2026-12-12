@@ -6,21 +6,34 @@
 		"entity": "RESERVATION | CUSTOMER",
 		"entityId": "id de la fila en la web",
 		"desktopRef": "opcional · RES-FB-<id> · solo RESERVATION",
-		"desktopCustomerId": "opcional · entero positivo · id del cliente en Firebird"
+		"desktopCustomerId": "opcional · entero positivo · id del cliente en Firebird",
+		"returnedAt": "opcional · ISO-8601 con offset (`Z` o `±HH:MM`) · solo RESERVATION · instante de la devolución real"
 	},
 	"estadosReserva": ["PENDIENTE", "CONFIRMADA", "PAGADA", "EN_CURSO", "FINALIZADA", "CANCELADA"],
 	"estadosOperativos": ["CONFIRMADA", "PAGADA", "PENDIENTE"],
 	"estadosFeed": ["CONFIRMADA", "PAGADA", "PENDIENTE", "CANCELADA"],
 	"respuestas": {
 		"200": {
-			"RESERVATION": ["ok", "message", "desktopRef", "desktopCustomerId"],
+			"RESERVATION": ["ok", "message", "desktopRef", "desktopCustomerId", "returnedAt"],
 			"CUSTOMER": ["ok", "message", "desktopCustomerId"]
 		},
 		"400": ["ok", "error"],
+		"400_DEVOLUCION": ["ok", "error", "codigo"],
 		"401": ["ok", "error"],
 		"404": ["ok", "error"],
 		"409": {
 			"RESERVATION": ["ok", "error", "desktopRef", "expectedDesktopRef", "receivedDesktopRef"],
+			"RESERVATION_DEVOLUCION": [
+				"ok",
+				"error",
+				"codigo",
+				"desktopRef",
+				"expectedDesktopRef",
+				"receivedDesktopRef",
+				"returnedAt",
+				"expectedReturnedAt",
+				"receivedReturnedAt"
+			],
 			"CUSTOMER": [
 				"ok",
 				"error",

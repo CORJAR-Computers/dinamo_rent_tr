@@ -8,6 +8,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { tauri } from '../../test/tauri';
 import {
 	ESTADO_WEB_CANCELADA_CON_RENTA,
+	confirmarDevolucionWeb,
+	instanteDevolucion,
 	syncWebApi,
 	type AckPendienteWeb,
 	type PagoWeb,
@@ -57,6 +59,8 @@ interface OpcionesBackend {
 	ackStatus?: number;
 	/** Texto que la web pone en `error` al rechazar el ACK (p. ej. el 409). */
 	ackMotivo?: string;
+	/** `codigo` del contrato que la web añade al rechazo (errores de la devolución). */
+	ackCodigo?: string;
 	/** Cola de ACK pendientes con la que arranca el backend (como tras reiniciar). */
 	acksPendientes?: AckPendienteWeb[];
 	/** El ACK no responde: solo se rechaza cuando el AbortSignal lo corta. */
@@ -153,6 +157,9 @@ function montarBackend(lotes: LoteFeed[], opciones: OpcionesBackend = {}): Backe
 		backend.pagos.set(args.pago.idWeb, args.pago);
 		return args.pago;
 	});
+	// Vínculos web con su token, del más reciente al más antiguo (los lee la
+	// confirmación de la devolución para encontrar el `idWeb` de una reserva).
+	tauri.register('sync_web_listar_pagos', () => [...backend.pagos.values()].reverse());
 	tauri.register('listar_reservas', () => {
 		backend.listados++;
 		return backend.reservasLocales;
@@ -221,10 +228,15 @@ function montarBackend(lotes: LoteFeed[], opciones: OpcionesBackend = {}): Backe
 			// Un ACK puede fallar en la web aunque la reserva ya esté importada.
 			if (opciones.ackFallos && backend.acks.length <= opciones.ackFallos) {
 				const status = opciones.ackStatus ?? 503;
-				return {
+						return {
 					ok: false,
 					status,
-					text: async () => JSON.stringify({ ok: false, error: opciones.ackMotivo ?? 'base caída' })
+					text: async () =>
+						JSON.stringify({
+							ok: false,
+							error: opciones.ackMotivo ?? 'base caída',
+							...(opciones.ackCodigo ? { codigo: opciones.ackCodigo } : {})
+						})
 				} as unknown as Response;
 			}
 			return respuesta({ ok: true });
@@ -1086,5 +1098,96 @@ describe('feed — la web rechaza el ACK con 409 (vínculo ya fijado)', () => {
 		expect(backend.acksEscritos).toHaveLength(1);
 		expect(backend.acksPendientes).toHaveLength(1);
 		expect(resultado.errores.join(' | ')).toContain('se reintentará');
+	});
+});
+
+describe('devolución real de la reserva a la web (returnedAt)', () => {
+	const PAGO: PagoWeb = {
+		idWeb: 'web-1',
+		codigo: 'WEB-ABC123',
+		idReserva: 42,
+		token: 'tk-1',
+		tokenStatus: 'OK',
+		tokenValidUntil: '2026-11-30',
+		tokenFranchise: 'visa',
+		cardBrand: 'VISA',
+		cardLast4: '4242',
+		estadoWeb: 'PAGADA'
+	};
+
+	it('compone el instante con la hora del cierre y lo envía en UTC', () => {
+		const iso = instanteDevolucion('2026-12-11', '15:30');
+
+		expect(iso).toBe(new Date('2026-12-11T15:30:00').toISOString());
+		expect(iso).toMatch(/Z$/);
+		// Sin hora, el inicio del día; sin fecha válida, nada que enviar.
+		expect(instanteDevolucion('2026-12-11', null)).toBe(
+			new Date('2026-12-11T00:00:00').toISOString()
+		);
+		expect(instanteDevolucion('', '15:30')).toBeNull();
+		expect(instanteDevolucion('no-es-fecha', null)).toBeNull();
+	});
+
+	it('envía la devolución junto al vínculo de la reserva', async () => {
+		const backend = montarBackend([{ nextSince: 1, reservations: [] }]);
+		backend.pagos.set('web-1', PAGO);
+
+		const res = await confirmarDevolucionWeb('s-dev', 42, '2026-12-11T20:30:00.000Z');
+
+		expect(res).toEqual({ estado: 'confirmada' });
+		expect(backend.acks).toEqual([
+			{
+				entity: 'RESERVATION',
+				entityId: 'web-1',
+				desktopRef: 'RES-FB-42',
+				returnedAt: '2026-12-11T20:30:00.000Z'
+			}
+		]);
+	});
+
+	it('no aplica a una reserva que no vino de la web', async () => {
+		const backend = montarBackend([{ nextSince: 1, reservations: [] }]);
+
+		const res = await confirmarDevolucionWeb('s-dev', 42, '2026-12-11T20:30:00.000Z');
+
+		expect(res).toEqual({ estado: 'no-aplica' });
+		expect(backend.acks).toHaveLength(0);
+	});
+
+	it('un 409 devuelve el codigo DEVOLUCION_INMUTABLE y no reintenta', async () => {
+		const backend = montarBackend([{ nextSince: 1, reservations: [] }], {
+			ackFallos: 99,
+			ackStatus: 409,
+			ackMotivo: 'La reserva ya tiene otra devolución registrada.',
+			ackCodigo: 'DEVOLUCION_INMUTABLE'
+		});
+		backend.pagos.set('web-1', PAGO);
+
+		const res = await confirmarDevolucionWeb('s-dev', 42, '2026-12-11T20:30:00.000Z');
+
+		expect(res).toEqual({
+			estado: 'rechazada',
+			mensaje: 'La reserva ya tiene otra devolución registrada.',
+			codigo: 'DEVOLUCION_INMUTABLE'
+		});
+		// La devolución es definitiva en la web: reintentar daría el mismo 409.
+		expect(backend.acks).toHaveLength(1);
+		expect(backend.acksPendientes).toHaveLength(0);
+	});
+
+	it('un 400 DEVOLUCION_EN_FUTURO se corta al primer intento', async () => {
+		const backend = montarBackend([{ nextSince: 1, reservations: [] }], {
+			ackFallos: 99,
+			ackStatus: 400,
+			ackMotivo: '`returnedAt` está en el futuro.',
+			ackCodigo: 'DEVOLUCION_EN_FUTURO'
+		});
+		backend.pagos.set('web-1', PAGO);
+
+		const res = await confirmarDevolucionWeb('s-dev', 42, '2030-01-01T00:00:00.000Z');
+
+		expect(res).toMatchObject({ estado: 'rechazada', codigo: 'DEVOLUCION_EN_FUTURO' });
+		expect(backend.acks).toHaveLength(1);
+		expect(backend.acksPendientes).toHaveLength(0);
 	});
 });

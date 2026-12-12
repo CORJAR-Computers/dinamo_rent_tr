@@ -441,31 +441,45 @@ function esErrorDefinitivo(status: number): boolean {
 /**
  * Resultado de confirmar un ACK en la web.
  *
- * `conflicto` marca el 409: la web ya tiene ese vínculo fijado a otro valor
- * (`desktopRef` o cliente del mostrador). Reintentarlo no lo cambia —la web
- * compara contra lo guardado— así que el ACK no entra en la cola de pendientes:
- * solo se avisa al operador, que es quien puede resolverlo.
+ * `conflicto` marca lo que no mejora reintentando: el 409 (la web ya tiene ese
+ * vínculo fijado a otro valor —`desktopRef`, cliente del mostrador o la
+ * devolución real, que es inmutable—) y el 400 de devolución. La web compara
+ * contra lo guardado, así que el ACK no entra en la cola de pendientes: solo se
+ * avisa al operador, que es quien puede resolverlo.
+ *
+ * `codigo` es el `codigo` del contrato cuando la web lo manda
+ * (`DEVOLUCION_INVALIDA`, `DEVOLUCION_EN_FUTURO`, `DEVOLUCION_INMUTABLE`). Sin
+ * él, un rechazo de la devolución se veía como un 400 o un 409 genérico.
  */
-type AckResultado = { ok: true } | { ok: false; mensaje: string; conflicto: boolean };
+type AckResultado =
+	| { ok: true }
+	| { ok: false; mensaje: string; conflicto: boolean; codigo?: string };
 
 /**
- * Motivo del rechazo, tal como lo explica la web.
+ * Motivo y `codigo` del rechazo, tal como los explica la web.
  *
  * El 409 trae una frase con el vínculo vigente y el que llegó; perderla dejaba
- * «HTTP 409», que no dice nada al operador.
+ * «HTTP 409», que no dice nada al operador. Los errores de la devolución añaden
+ * `codigo` (`DEVOLUCION_INVALIDA`, `DEVOLUCION_EN_FUTURO`, `DEVOLUCION_INMUTABLE`),
+ * que es lo único que distingue un rechazo definitivo de uno reintentable.
  */
-async function motivoDelRechazo(res: Response): Promise<string> {
+async function motivoDelRechazo(res: Response): Promise<{ mensaje: string; codigo?: string }> {
 	try {
 		const crudo =
 			typeof (res as { json?: unknown }).json === 'function'
 				? await res.json()
 				: JSON.parse(await res.text());
-		const error = (crudo as { error?: unknown } | null)?.error;
-		if (typeof error === 'string' && error.trim()) return error.trim();
+		const cuerpo = crudo as { error?: unknown; codigo?: unknown } | null;
+		const error = cuerpo?.error;
+		const codigo = cuerpo?.codigo;
+		return {
+			mensaje: typeof error === 'string' && error.trim() ? error.trim() : `HTTP ${res.status}`,
+			...(typeof codigo === 'string' && codigo.trim() ? { codigo: codigo.trim() } : {})
+		};
 	} catch {
 		// La web puede contestar 409 sin cuerpo JSON: queda el código.
+		return { mensaje: `HTTP ${res.status}` };
 	}
-	return `HTTP ${res.status}`;
 }
 
 /**
@@ -487,26 +501,50 @@ async function motivoDelRechazo(res: Response): Promise<string> {
 export function cuerpoDelAck(
 	reserva: { id: string },
 	idReserva: number,
-	idCliente?: number
+	idCliente?: number,
+	returnedAt?: string | null
 ): Record<string, unknown> {
 	return {
 		entity: ENTIDAD_RESERVATION,
 		entityId: reserva.id,
 		desktopRef: `RES-FB-${idReserva}`,
-		...(idCliente ? { desktopCustomerId: idCliente } : {})
+		...(idCliente ? { desktopCustomerId: idCliente } : {}),
+		// Solo viaja al confirmar la devolución: la web lo guarda como definitivo
+		// (un segundo valor distinto responde 409 `DEVOLUCION_INMUTABLE`).
+		...(returnedAt ? { returnedAt } : {})
 	};
+}
+
+/**
+ * Instante de la devolución real en ISO-8601, o `null` si falta la fecha.
+ *
+ * La hora del cierre viene del mostrador (hora local), así que se compone con
+ * `Date` y se envía en UTC (`…Z`), que es el formato con offset que valida la
+ * web. Sin hora se usa `00:00`.
+ */
+export function instanteDevolucion(
+	fecha?: string | null,
+	hora?: string | null
+): string | null {
+	const dia = (fecha ?? '').slice(0, 10);
+	if (!/^\d{4}-\d{2}-\d{2}$/.test(dia)) return null;
+	const hhmm = (hora ?? '00:00').slice(0, 5);
+	const instante = new Date(`${dia}T${hhmm}:00`);
+	return Number.isNaN(instante.getTime()) ? null : instante.toISOString();
 }
 
 async function confirmarImportacionWeb(
 	sessionId: string,
 	reserva: { id: string; code: string },
 	idReserva: number,
-	idCliente?: number
+	idCliente?: number,
+	returnedAt?: string | null
 ): Promise<AckResultado> {
-	const fallo = (mensaje: string, conflicto = false): AckResultado => ({
+	const fallo = (mensaje: string, conflicto = false, codigo?: string): AckResultado => ({
 		ok: false,
 		mensaje,
-		conflicto
+		conflicto,
+		...(codigo ? { codigo } : {})
 	});
 
 	let config: { url: string; token: string };
@@ -517,7 +555,7 @@ async function confirmarImportacionWeb(
 	}
 	if (!config.token) return fallo('Falta [web_sync].token en config.ini');
 
-	const cuerpo = JSON.stringify(cuerpoDelAck(reserva, idReserva, idCliente));
+	const cuerpo = JSON.stringify(cuerpoDelAck(reserva, idReserva, idCliente, returnedAt));
 
 	let ultimoError = 'sin detalle';
 	for (let intento = 1; intento <= ACK_INTENTOS; intento++) {
@@ -544,15 +582,32 @@ async function confirmarImportacionWeb(
 				return { ok: true };
 			}
 			if (res.status === 409) {
-				// La web rechaza reasignar un vínculo que ya tiene fijado: reintentarlo
-				// da exactamente el mismo 409, así que se corta aquí y se devuelve el
-				// motivo para que el aviso llegue al operador con el vínculo vigente.
-				const mensaje = await motivoDelRechazo(res);
+				// La web rechaza reasignar un vínculo que ya tiene fijado (o una
+				// devolución que ya tenía otro instante): reintentarlo da exactamente
+				// el mismo 409, así que se corta aquí y se devuelve el motivo y el
+				// `codigo` para que el aviso llegue al operador con el vínculo vigente.
+				const rechazo = await motivoDelRechazo(res);
 				console.warn(
-					`La web rechazó el ACK de la reserva ${reserva.code}: ${mensaje} ` +
-						'No se reintenta: el vínculo solo se puede resolver a mano.'
+					`La web rechazó el ACK de la reserva ${reserva.code}` +
+						(rechazo.codigo ? ` (${rechazo.codigo})` : '') +
+						`: ${rechazo.mensaje} ` +
+						(rechazo.codigo?.startsWith('DEVOLUCION_')
+							? 'No se reintenta: la devolución real de la web ya está fijada.'
+							: 'No se reintenta: el vínculo solo se puede resolver a mano.')
 				);
-				return fallo(mensaje, true);
+				return fallo(rechazo.mensaje, true, rechazo.codigo);
+			}
+			if (esErrorDefinitivo(res.status)) {
+				// Un 400 de la devolución lleva `codigo` y tampoco mejora reintentando:
+				// la fecha inválida o futura seguiría siéndolo en el intento siguiente.
+				const rechazo = await motivoDelRechazo(res);
+				if (rechazo.codigo?.startsWith('DEVOLUCION_')) {
+					console.warn(
+						`La web rechazó la devolución de la reserva ${reserva.code} ` +
+							`(${rechazo.codigo}): ${rechazo.mensaje}`
+					);
+					return fallo(rechazo.mensaje, true, rechazo.codigo);
+				}
 			}
 			ultimoError = `HTTP ${res.status}`;
 			if (esErrorDefinitivo(res.status)) break;
@@ -576,6 +631,65 @@ async function confirmarImportacionWeb(
 			'se reintentará en el próximo evento o pasada de pendientes.'
 	);
 	return fallo(ultimoError);
+}
+
+/**
+ * Qué pasó al confirmar a la web la devolución real de una reserva importada.
+ *
+ * `no-aplica` es lo normal en una reserva que nació en el mostrador: no hay
+ * fila en `WEB_RESERVA_PAGO` y la web no tiene nada que confirmar.
+ */
+export type ResultadoDevolucionWeb =
+	| { estado: 'confirmada' }
+	| { estado: 'no-aplica' }
+	| { estado: 'rechazada'; mensaje: string; codigo?: string };
+
+/**
+ * Confirma a la web la devolución real de una reserva (campo `returnedAt`).
+ *
+ * Se llama al cerrar la renta en el mostrador, que es cuando existe la
+ * devolución real. La web guarda ese instante como definitivo: un segundo envío
+ * con otro valor responde 409 `DEVOLUCION_INMUTABLE` y no se reintenta, porque
+ * repetirlo daría lo mismo. Un `returnedAt` anterior a la entrega o futuro
+ * responde 400 `DEVOLUCION_INVALIDA` / `DEVOLUCION_EN_FUTURO`, también sin
+ * reintento: el dato hay que corregirlo en el mostrador.
+ *
+ * No lanza: el cierre de la renta ya está hecho en Firebird y un fallo de red
+ * no puede tumbarlo. Devuelve el motivo y el `codigo` para que el operador lo vea.
+ */
+export async function confirmarDevolucionWeb(
+	sessionId: string,
+	idReserva: number,
+	returnedAt: string
+): Promise<ResultadoDevolucionWeb> {
+	let pagos: PagoWeb[];
+	try {
+		pagos = await syncWebApi.listarPagos(sessionId);
+	} catch (e) {
+		return { estado: 'rechazada', mensaje: `No se pudo leer WEB_RESERVA_PAGO: ${(e as Error).message}` };
+	}
+	// El vínculo puede estar en cualquier fila: se busca por la reserva local.
+	const pago = pagos.find((p) => p.idReserva === idReserva);
+	if (!pago) return { estado: 'no-aplica' };
+
+	// El envío lo dispara el operador, no el poller: se le da presupuesto propio
+	// aunque el ciclo anterior lo haya agotado.
+	presupuestoAck = Math.max(presupuestoAck, PRESUPUESTO_ACK_CICLO_MS);
+
+	const res = await confirmarImportacionWeb(
+		sessionId,
+		{ id: pago.idWeb, code: pago.codigo },
+		idReserva,
+		undefined,
+		returnedAt
+	);
+	return res.ok
+		? { estado: 'confirmada' }
+		: {
+				estado: 'rechazada',
+				mensaje: res.mensaje,
+				...(res.codigo ? { codigo: res.codigo } : {})
+			};
 }
 
 /**
