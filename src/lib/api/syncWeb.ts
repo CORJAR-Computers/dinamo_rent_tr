@@ -452,8 +452,7 @@ function esErrorDefinitivo(status: number): boolean {
  * él, un rechazo de la devolución se veía como un 400 o un 409 genérico.
  */
 type AckResultado =
-	| { ok: true }
-	| { ok: false; mensaje: string; conflicto: boolean; codigo?: string };
+	{ ok: true } | { ok: false; mensaje: string; conflicto: boolean; codigo?: string };
 
 /**
  * Motivo y `codigo` del rechazo, tal como los explica la web.
@@ -522,10 +521,7 @@ export function cuerpoDelAck(
  * `Date` y se envía en UTC (`…Z`), que es el formato con offset que valida la
  * web. Sin hora se usa `00:00`.
  */
-export function instanteDevolucion(
-	fecha?: string | null,
-	hora?: string | null
-): string | null {
+export function instanteDevolucion(fecha?: string | null, hora?: string | null): string | null {
 	const dia = (fecha ?? '').slice(0, 10);
 	if (!/^\d{4}-\d{2}-\d{2}$/.test(dia)) return null;
 	const hhmm = (hora ?? '00:00').slice(0, 5);
@@ -666,7 +662,10 @@ export async function confirmarDevolucionWeb(
 	try {
 		pagos = await syncWebApi.listarPagos(sessionId);
 	} catch (e) {
-		return { estado: 'rechazada', mensaje: `No se pudo leer WEB_RESERVA_PAGO: ${(e as Error).message}` };
+		return {
+			estado: 'rechazada',
+			mensaje: `No se pudo leer WEB_RESERVA_PAGO: ${(e as Error).message}`
+		};
 	}
 	// El vínculo puede estar en cualquier fila: se busca por la reserva local.
 	const pago = pagos.find((p) => p.idReserva === idReserva);
