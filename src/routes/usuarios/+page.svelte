@@ -8,16 +8,16 @@
 		type UsuarioDatos,
 		type UsuarioDatosActualizar,
 		type BusinessLists
-	} from '$lib/api';
-	import { session } from '$lib/stores/session.svelte';
-	import { toast } from '$lib/stores/toast.svelte';
-	import { formatDateTime } from '$lib/utils/format';
-	import { guardRole, guardSesion, haySesion, tieneRol } from '$lib/utils/guards';
-	import DataTable from '$lib/components/DataTable.svelte';
-	import Modal from '$lib/components/Modal.svelte';
-	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
-	import FormField from '$lib/components/FormField.svelte';
-	import Icon from '$lib/components/Icon.svelte';
+	} from '#lib/api.ts';
+	import { session } from '#lib/stores/session.svelte.ts';
+	import { toast } from '#lib/stores/toast.svelte.ts';
+	import { formatDateTime } from '#lib/utils/format.ts';
+	import { guardRole, guardSesion, haySesion, tieneRol } from '#lib/utils/guards.ts';
+	import DataTable from '#lib/components/DataTable.svelte';
+	import Modal from '#lib/components/Modal.svelte';
+	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
+	import FormField from '#lib/components/FormField.svelte';
+	import Icon from '#lib/components/Icon.svelte';
 
 	const sid = () => session.token ?? '';
 	/** Máximo de intentos fallidos que bloquea una cuenta (default core/security.rs, se puede ajustar con max_login_attempts en config.ini) */

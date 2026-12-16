@@ -1,14 +1,14 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { dashboardApi, ApiError, type DashboardData } from '$lib/api';
-	import { session, sid } from '$lib/stores/session.svelte';
-	import { toast } from '$lib/stores/toast.svelte';
-	import { formatDate } from '$lib/utils/format';
-	import { guardSesion, haySesion } from '$lib/utils/guards';
-	import StatusBadge from '$lib/components/StatusBadge.svelte';
-	import EmptyState from '$lib/components/EmptyState.svelte';
-	import Icon from '$lib/components/Icon.svelte';
-	import PiiKeyDialog from '$lib/components/PiiKeyDialog.svelte';
+	import { dashboardApi, ApiError, type DashboardData } from '#lib/api.ts';
+	import { session, sid } from '#lib/stores/session.svelte.ts';
+	import { toast } from '#lib/stores/toast.svelte.ts';
+	import { formatDate } from '#lib/utils/format.ts';
+	import { guardSesion, haySesion } from '#lib/utils/guards.ts';
+	import StatusBadge from '#lib/components/StatusBadge.svelte';
+	import EmptyState from '#lib/components/EmptyState.svelte';
+	import Icon from '#lib/components/Icon.svelte';
+	import PiiKeyDialog from '#lib/components/PiiKeyDialog.svelte';
 
 	// sid() viene del store (reemplaza `const sid = () => session.token ?? ''`). Ver TAREA E3.
 

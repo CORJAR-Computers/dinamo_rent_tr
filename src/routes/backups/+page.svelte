@@ -1,11 +1,11 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { backupApi, ApiError, type InfoBackup } from '$lib/api';
-	import { session } from '$lib/stores/session.svelte';
-	import { toast } from '$lib/stores/toast.svelte';
-	import { formatDateTime } from '$lib/utils/format';
-	import { guardRole, guardSesion } from '$lib/utils/guards';
-	import Modal from '$lib/components/Modal.svelte';
+	import { backupApi, ApiError, type InfoBackup } from '#lib/api.ts';
+	import { session } from '#lib/stores/session.svelte.ts';
+	import { toast } from '#lib/stores/toast.svelte.ts';
+	import { formatDateTime } from '#lib/utils/format.ts';
+	import { guardRole, guardSesion } from '#lib/utils/guards.ts';
+	import Modal from '#lib/components/Modal.svelte';
 
 	const sid = () => session.token ?? '';
 

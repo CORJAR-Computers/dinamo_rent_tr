@@ -1,19 +1,19 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { rentaApi, reservaApi, type Renta, type Reserva } from '$lib/api';
-	import { sid } from '$lib/stores/session.svelte';
-	import { toast } from '$lib/stores/toast.svelte';
-	import { guardSesion } from '$lib/utils/guards';
-	import { formatLocalDateISO } from '$lib/utils/format';
+	import { rentaApi, reservaApi, type Renta, type Reserva } from '#lib/api.ts';
+	import { sid } from '#lib/stores/session.svelte.ts';
+	import { toast } from '#lib/stores/toast.svelte.ts';
+	import { guardSesion } from '#lib/utils/guards.ts';
+	import { formatLocalDateISO } from '#lib/utils/format.ts';
 	import {
 		celdasDelMes,
 		diasSemanaCorto,
 		detectarSolapamientos,
 		nombreMes,
 		rangoCubreDia
-	} from '$lib/utils/calendario';
-	import Modal from '$lib/components/Modal.svelte';
-	import Icon from '$lib/components/Icon.svelte';
+	} from '#lib/utils/calendario.ts';
+	import Modal from '#lib/components/Modal.svelte';
+	import Icon from '#lib/components/Icon.svelte';
 
 	// sid() viene del store (reemplaza `const sid = () => session.token ?? ''`). Ver TAREA E3.
 

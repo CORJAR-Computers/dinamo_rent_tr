@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { authApi, ApiError, type LoginStatus } from '$lib/api';
-	import { session } from '$lib/stores/session.svelte';
-	import { empresa } from '$lib/stores/empresa.svelte';
-	import { app } from '$lib/stores/app.svelte';
+	import { authApi, ApiError, type LoginStatus } from '#lib/api.ts';
+	import { session } from '#lib/stores/session.svelte.ts';
+	import { empresa } from '#lib/stores/empresa.svelte.ts';
+	import { app } from '#lib/stores/app.svelte.ts';
 
 	let username = $state('');
 	let password = $state('');

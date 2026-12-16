@@ -7,19 +7,19 @@
 		type AutoDatos,
 		type AlertaVencimiento,
 		type BusinessLists
-	} from '$lib/api';
-	import { sid, session } from '$lib/stores/session.svelte';
-	import { businessLists } from '$lib/stores/business.svelte';
-	import { toast } from '$lib/stores/toast.svelte';
-	import { formatDate, formatLocalDateISO } from '$lib/utils/format';
-	import { guardSesion, haySesion } from '$lib/utils/guards';
-	import DataTable from '$lib/components/DataTable.svelte';
-	import Modal from '$lib/components/Modal.svelte';
-	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
-	import StatusBadge from '$lib/components/StatusBadge.svelte';
-	import FormField from '$lib/components/FormField.svelte';
-	import CopiarExistente from '$lib/components/CopiarExistente.svelte';
-	import Icon from '$lib/components/Icon.svelte';
+	} from '#lib/api.ts';
+	import { sid, session } from '#lib/stores/session.svelte.ts';
+	import { businessLists } from '#lib/stores/business.svelte.ts';
+	import { toast } from '#lib/stores/toast.svelte.ts';
+	import { formatDate, formatLocalDateISO } from '#lib/utils/format.ts';
+	import { guardSesion, haySesion } from '#lib/utils/guards.ts';
+	import DataTable from '#lib/components/DataTable.svelte';
+	import Modal from '#lib/components/Modal.svelte';
+	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
+	import StatusBadge from '#lib/components/StatusBadge.svelte';
+	import FormField from '#lib/components/FormField.svelte';
+	import CopiarExistente from '#lib/components/CopiarExistente.svelte';
+	import Icon from '#lib/components/Icon.svelte';
 
 	// sid() viene del store (reemplaza `const sid = () => session.token ?? ''`). Ver TAREA E3.
 

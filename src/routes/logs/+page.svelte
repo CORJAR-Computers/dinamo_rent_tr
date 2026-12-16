@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { logApi, ApiError } from '$lib/api';
-	import { sid } from '$lib/stores/session.svelte';
-	import { toast } from '$lib/stores/toast.svelte';
-	import { formatLocalDateISO } from '$lib/utils/format';
-	import { guardSesion, tieneRol } from '$lib/utils/guards';
+	import { logApi, ApiError } from '#lib/api.ts';
+	import { sid } from '#lib/stores/session.svelte.ts';
+	import { toast } from '#lib/stores/toast.svelte.ts';
+	import { formatLocalDateISO } from '#lib/utils/format.ts';
+	import { guardSesion, tieneRol } from '#lib/utils/guards.ts';
 	import { goto } from '$app/navigation';
 
 	// Solo admin

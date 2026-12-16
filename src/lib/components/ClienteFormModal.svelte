@@ -6,13 +6,13 @@
 		type ClienteConPii,
 		type ClienteDatos,
 		type BusinessLists
-	} from '$lib/api';
-	import { session } from '$lib/stores/session.svelte';
+	} from '#lib/api.ts';
+	import { session } from '#lib/stores/session.svelte.ts';
 	import Modal from './Modal.svelte';
 	import FormField from './FormField.svelte';
 	import SelectConNuevo from './SelectConNuevo.svelte';
 	import CopiarExistente from './CopiarExistente.svelte';
-	import { geografia } from '$lib/utils/geografia';
+	import { geografia } from '#lib/utils/geografia.ts';
 
 	interface Props {
 		open: boolean;

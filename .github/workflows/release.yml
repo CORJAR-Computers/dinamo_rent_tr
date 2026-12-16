@@ -32,8 +32,12 @@ jobs:
         with:
           bun-version: latest
 
+      # Toolchain fijada (= rust-toolchain.toml y `rust-version` de Cargo.toml):
+      # es la que exige Tauri 2.13. Con @stable, una release podia compilarse con
+      # un compilador distinto al del commit que se probo, y el binario publicado
+      # dejaba de corresponder al que valido el CI.
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.92.0
         with:
           targets: x86_64-pc-windows-msvc
 
@@ -109,3 +113,90 @@ jobs:
           releaseBody: ${{ steps.changelog.outputs.changelog }}
           releaseDraft: false
           prerelease: false
+          # El formato canónico de la flota es NSIS (*-setup.exe): los equipos
+          # instalados con MSI siguen recibiendo el MSI por la clave
+          # `windows-x86_64-msi`, que se genera igual. Sin este flag, la clave
+          # genérica `windows-x86_64` apunta al MSI y un equipo NSIS que no
+          # publique su tipo de bundle (build anterior a tauri-cli 2.8.4)
+          # acabaría descargando un MSI que no puede actualizarlo.
+          updaterJsonPreferNsis: true
+
+      # tauri-action publica el release y sube los assets, pero no valida el
+      # latest.json que acaba de generar. Un manifiesto con la version del tag
+      # anterior, sin la clave de un tipo de instalador o con una URL rota deja
+      # a la flota sin actualizarse EN SILENCIO: el updater resuelve
+      # `{os}-{arch}-{installer}` y cae a `{os}-{arch}`; si nada cuadra, para la
+      # app simplemente "no hay actualizaciones". Se comprueba aquí, contra el
+      # endpoint real que consulta la app, y el job falla.
+      - name: Verificar latest.json publicado
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = '${{ github.ref_name }}'
+          $esperada = $tag.TrimStart('v')
+          $url = "https://github.com/${{ github.repository }}/releases/latest/download/latest.json"
+
+          # Recien publicado, /releases/latest puede tardar unos segundos en
+          # resolver al release nuevo (redireccion cacheada): reintentar.
+          $raw = $null
+          for ($i = 1; $i -le 6; $i++) {
+            try {
+              $r = Invoke-WebRequest -Uri $url -TimeoutSec 30 -UseBasicParsing -Headers @{ 'Cache-Control' = 'no-cache' }
+              $raw = $r.Content
+              # Invoke-WebRequest devuelve bytes si el asset viene como binario:
+              # decodificar antes de ConvertFrom-Json. Sin literales de tipo de
+              # array (el parser de PowerShell 5.1 se atraganta).
+              if ($raw.GetType().Name -eq 'Byte[]') { $raw = [Text.Encoding]::UTF8.GetString($raw) }
+              break
+            } catch {
+              Write-Host "  intento $i/6: $($_.Exception.Message)"
+              Start-Sleep -Seconds 10
+            }
+          }
+          if (-not $raw) { throw "No se pudo descargar el latest.json publicado ($url)" }
+          $json = $raw | ConvertFrom-Json
+
+          $fallos = @()
+          if ($json.version -ne $esperada) {
+            $fallos += "version '$($json.version)' no coincide con el tag '$tag' (esperado '$esperada')"
+          }
+          if (-not $json.platforms) {
+            $fallos += 'falta el objeto platforms'
+          } else {
+            foreach ($clave in @('windows-x86_64-nsis', 'windows-x86_64-msi')) {
+              if (-not $json.platforms.PSObject.Properties[$clave]) {
+                $fallos += "falta platforms.$clave en el latest.json"
+              }
+            }
+            # Todas las URLs declaradas deben responder: una rota deja a ese
+            # tipo de instalacion (NSIS, MSI o la clave generica) sin ruta de
+            # actualizacion aunque el resto este bien.
+            foreach ($p in @($json.platforms.PSObject.Properties)) {
+              # Firma minisign obligatoria: con la URL viva pero la firma vacia
+              # o ausente, el updater descarta la actualizacion en silencio (la
+              # app solo muestra "no hay actualizaciones").
+              $sig = $p.Value.signature
+              if (-not $sig -or -not ("$sig").Trim()) {
+                $fallos += "platforms.$($p.Name) sin signature (el updater descartaria el manifiesto en silencio)"
+                continue
+              }
+              $u = $p.Value.url
+              if (-not $u) { $fallos += "platforms.$($p.Name) sin url"; continue }
+              # GET con Range de 1 byte: no descarga el instalador entero y
+              # sigue la redireccion firmada de GitHub (200/206 = responde).
+              $code = ("" + (& curl.exe -sL --range 0-0 -o NUL -w '%{http_code}' --max-time 60 $u)).Trim()
+              if ($code -notin @('200', '206')) {
+                $fallos += "platforms.$($p.Name) responde HTTP '$code' ($u)"
+              } else {
+                Write-Host "  [OK] platforms.$($p.Name) -> HTTP $code"
+              }
+            }
+          }
+
+          if ($fallos.Count -gt 0) {
+            Write-Host '=== latest.json INVALIDO ==='
+            $fallos | ForEach-Object { Write-Host "  [FALLO] $_" }
+            throw ('latest.json publicado invalido: ' + ($fallos -join '; '))
+          }
+          $n = @($json.platforms.PSObject.Properties).Count
+          Write-Host "=== latest.json OK: v$($json.version), $n plataformas con url y firma, todas las URLs responden ==="

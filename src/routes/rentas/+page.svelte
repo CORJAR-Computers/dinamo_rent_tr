@@ -17,32 +17,34 @@
 		type ClienteConPii,
 		type Auto,
 		type BusinessLists,
-		type Reserva
-	} from '$lib/api';
-	import { sid, session } from '$lib/stores/session.svelte';
-	import { businessLists } from '$lib/stores/business.svelte';
-	import { toast } from '$lib/stores/toast.svelte';
-	import { formatCOP, formatContrato, formatDate, formatLocalDateISO } from '$lib/utils/format';
-	import { calcularDiasHoras } from '$lib/utils/calcularDiasHoras';
-	import { guardSesion, haySesion } from '$lib/utils/guards';
-	import DataTable from '$lib/components/DataTable.svelte';
-	import Modal from '$lib/components/Modal.svelte';
-	import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
-	import FormField from '$lib/components/FormField.svelte';
-	import SearchSelect, { type SearchSelectOpcion } from '$lib/components/SearchSelect.svelte';
-	import ClienteFormModal from '$lib/components/ClienteFormModal.svelte';
-	import OrdenRenta from '$lib/components/reports/OrdenRenta.svelte';
-	import ContratoRenta from '$lib/components/reports/ContratoRenta.svelte';
-	import AvisoImpresion from '$lib/components/AvisoImpresion.svelte';
-	import Icon from '$lib/components/Icon.svelte';
+		type Reserva,
+		confirmarDevolucionWeb,
+		instanteDevolucion
+	} from '#lib/api.ts';
+	import { sid, session } from '#lib/stores/session.svelte.ts';
+	import { businessLists } from '#lib/stores/business.svelte.ts';
+	import { toast } from '#lib/stores/toast.svelte.ts';
+	import { formatCOP, formatContrato, formatDate, formatLocalDateISO } from '#lib/utils/format.ts';
+	import { calcularDiasHoras } from '#lib/utils/calcularDiasHoras.ts';
+	import { guardSesion, haySesion } from '#lib/utils/guards.ts';
+	import DataTable from '#lib/components/DataTable.svelte';
+	import Modal from '#lib/components/Modal.svelte';
+	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
+	import FormField from '#lib/components/FormField.svelte';
+	import SearchSelect, { type SearchSelectOpcion } from '#lib/components/SearchSelect.svelte';
+	import ClienteFormModal from '#lib/components/ClienteFormModal.svelte';
+	import OrdenRenta from '#lib/components/reports/OrdenRenta.svelte';
+	import ContratoRenta from '#lib/components/reports/ContratoRenta.svelte';
+	import AvisoImpresion from '#lib/components/AvisoImpresion.svelte';
+	import Icon from '#lib/components/Icon.svelte';
 	import ModalCierreRenta from './components/ModalCierreRenta.svelte';
 	import ModalCambiarAuto from './components/ModalCambiarAuto.svelte';
 	import ModalPagoRenta from './components/ModalPagoRenta.svelte';
 	import ModalInspeccionRenta from './components/ModalInspeccionRenta.svelte';
 	import ModalEditarCerrada from './components/ModalEditarCerrada.svelte';
 	import ModalExtenderRenta from './components/ModalExtenderRenta.svelte';
-	import { imprimirDocumento } from '$lib/utils/imprimir';
-	import { useDebouncedEffect } from '$lib/utils/debounce.svelte';
+	import { imprimirDocumento } from '#lib/utils/imprimir.ts';
+	import { useDebouncedEffect } from '#lib/utils/debounce.svelte.ts';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 
@@ -567,10 +569,37 @@
 			toast.success(`Renta #${cerrandoId} cerrada (saldo ${formatCOP(cerrada.saldoPendiente)}).`);
 			cerrandoId = null;
 			await cargar();
+			// La devolución real se confirma a la web después de que Firebird la acepte.
+			await confirmarDevolucionEnWeb(cerrada);
 		} catch (e) {
 			cierreError = e instanceof ApiError ? e.message : 'No se pudo cerrar la renta.';
 		} finally {
 			cerrando = false;
+		}
+	}
+
+	/**
+	 * Confirma a la web la devolución real (`returnedAt`) de la reserva que originó
+	 * la renta. Sin reserva web no hay nada que confirmar; si la web rechaza el
+	 * instante (inválido, futuro o ya fijado con otro valor) la renta queda cerrada
+	 * igual y el aviso lleva el `codigo` del contrato para que se pueda corregir.
+	 */
+	async function confirmarDevolucionEnWeb(renta: Renta) {
+		if (!renta.idReserva) return;
+		const returnedAt = instanteDevolucion(
+			renta.fechaDevolucionReal ?? cierre.fechaDevolucionReal,
+			renta.horaDevolucionReal ?? cierre.horaDevolucionReal
+		);
+		if (!returnedAt) return;
+		try {
+			const res = await confirmarDevolucionWeb(sid(), renta.idReserva, returnedAt);
+			if (res.estado === 'rechazada') {
+				toast.warning(
+					`La web no confirmó la devolución${res.codigo ? ` (${res.codigo})` : ''}: ${res.mensaje}`
+				);
+			}
+		} catch (e) {
+			toast.warning(`No se pudo confirmar la devolución en la web: ${(e as Error).message}`);
 		}
 	}
 

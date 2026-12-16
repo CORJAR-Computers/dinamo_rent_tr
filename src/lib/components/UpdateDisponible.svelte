@@ -2,7 +2,7 @@
 	import { onMount } from 'svelte';
 	import { check, type Update } from '@tauri-apps/plugin-updater';
 	import { relaunch } from '@tauri-apps/plugin-process';
-	import { toast } from '$lib/stores/toast.svelte';
+	import { toast } from '#lib/stores/toast.svelte.ts';
 	import Modal from './Modal.svelte';
 
 	// Diálogo de actualización: comprueba en GitHub Releases (endpoints de

@@ -26,7 +26,7 @@ use ts_rs::TS;
 ///
 /// Contrato TypeScript generado por ts-rs en `src/lib/types/generated/Pago.ts`
 /// (Bloque 4 / TAREA 4.3). El frontend puede importarlo con:
-///   `import type { Pago } from '$lib/types/generated/Pago';`
+///   `import type { Pago } from '#lib/types/generated/Pago';`
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, export_to = "../src/lib/types/generated/")]

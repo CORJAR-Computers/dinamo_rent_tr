@@ -9,11 +9,11 @@
 		type AlertaKm,
 		type Renta,
 		type Comparendo
-	} from '$lib/api';
-	import { session } from '$lib/stores/session.svelte';
-	import { formatCOP, formatDate } from '$lib/utils/format';
-	import { guardSesion } from '$lib/utils/guards';
-	import Icon from '$lib/components/Icon.svelte';
+	} from '#lib/api.ts';
+	import { session } from '#lib/stores/session.svelte.ts';
+	import { formatCOP, formatDate } from '#lib/utils/format.ts';
+	import { guardSesion } from '#lib/utils/guards.ts';
+	import Icon from '#lib/components/Icon.svelte';
 
 	const sid = () => session.token ?? '';
 

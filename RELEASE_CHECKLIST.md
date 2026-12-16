@@ -78,6 +78,49 @@ release `v1.0.17` con instaladores `DinamoRent_1.0.15_*` (si el bump quedara a m
 
 ---
 
+## 0.1 Orden del despliegue de la v1.3.0 (sync con la web)
+
+La v1.3.0 cierra rentas con `returnedAt`, y la web tiene que entenderlo **antes**
+de que los puestos actualicen. Si el ERP va primero, el cierre falla y el
+mostrador se queda sin poder cerrar rentas.
+
+**Orden obligatorio:**
+
+1. **Web primero** (hecho el 13-dic-2026; comprobarlo antes de etiquetar):
+   - [ ] `bunx prisma migrate status` sobre producción: 13 migraciones y «Database
+         schema is up to date».
+   - [ ] La columna `returnedAt` existe en `reservations` (`timestamp without time
+         zone`, admite nulos), y la migración `20261206120000_reservation_returned_at`
+         figura aplicada en `_prisma_migrations`.
+   - [ ] El despliegue de producción de la web es `main` e incluye `38740ee` (el sync
+         acepta y guarda `returnedAt`). Comprobación:
+         `gh api "repos/CORJAR-Computers/dinamo_rent_web/deployments?environment=Production&per_page=1"`.
+2. **ERP**: PR #51 con `ci.yml` en verde → fusionar → `main` con el cierre que envía
+   `returnedAt`.
+3. **Tag `v1.3.0`** sobre el commit ya fusionado (regla de oro de §0) y esperar a que
+   el CI publique los instaladores.
+4. **Instalación**: primero **un** puesto de prueba. El resto, solo después de pasar la
+   prueba 1 de abajo.
+
+**Rollback:** no bajar la web de `38740ee` mientras los puestos tengan la v1.3.0. Un ERP
+nuevo contra una web vieja manda `returnedAt` a un código que no lo entiende y el cierre
+falla.
+
+### Pruebas después de instalar la v1.3.0
+
+| # | Prueba | Resultado esperado |
+| - | ------ | ------------------ |
+| 1 | Cerrar una renta que nació en la web (tiene fila en `WEB_RESERVA_PAGO`) | Cierra sin error; el ACK sale `ok` |
+| 2 | Abrir el comprobante con el código en la web | Muestra la devolución real con hora, no la fecha pactada |
+| 3 | `GET /api/sync?code=…` con ese código | Trae `returnedAt` |
+| 4 | Cerrar una renta que no está en `WEB_RESERVA_PAGO` | Responde `no-aplica` en silencio, sin error |
+| 5 | Con el reloj del puesto adelantado, cerrar una renta | `DEVOLUCION_EN_FUTURO` y no escribe nada |
+| 6 | Al día siguiente, `GET /api/cron/purgar-fotos?dryRun=true` | Usa `returnedAt` como reloj. La exclusión de las `EN_CURSO` sin devolución solo aplica si el PR #126 ya está fusionado; hoy `main` no lo tiene, así que esas filas todavía salen como purgables |
+
+Si falla la prueba 1 o la 4, el corte es aquí: no seguir con el resto de puestos.
+
+---
+
 ## 1. Pre-requisitos
 
 - [ ] `ci.yml` verde en el tope de `main` (lint, svelte-check, vitest, cargo test --lib +
@@ -232,7 +275,8 @@ Get-FileHash .\DinamoRent_1.0.17_x64-setup.exe -Algorithm SHA256
 
 Si el bump cambió algo de operación (p. ej. el check de versión del exe):
 
-- [ ] `scripts/verificar-despliegue.ps1` — `Check "Version 1.0.17" ($ver -like '1.0.17*')`.
+- [ ] `scripts/verificar-despliegue.ps1` — `Check "Version 1.2.4" ($ver -like '1.2.4*')` (subir a la
+      versión del release; si no, el modo real da FALLOS en equipos bien actualizados).
 - [ ] `DEPLOYMENT_CLIENTES.md` — versión esperada e instaladores en la tabla de verificación.
 - [ ] `RESUMEN_EJECUTIVO.md` — versión estable, assets, conteos.
 - [ ] `Handsoff.md` — cabecera y nota de portada de la release nueva.

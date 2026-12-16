@@ -6,7 +6,7 @@
 # IMPORTANTE: ASCII puro a proposito (Windows PowerShell 5.1 lee los .ps1 sin BOM
 # como ANSI/CP1252 y los acentos/guiones largos UTF-8 rompen el parseo).
 #
-# Comprueba: exe instalado (v1.2.4), %APPDATA%\com.corjar.dinamorent (config.ini
+# Comprueba: runtime de WebView2, exe instalado (v1.2.4), %APPDATA%\com.corjar.dinamorent (config.ini
 # + dinamo_rent_v3.fdb) y que la app arranca y queda viva 10 s (el bug del v1.0.0
 # era justamente morirse antes del Login). Ver DEPLOYMENT_CLIENTES.md.
 
@@ -100,8 +100,19 @@ if ($DryRun) {
         "$env:ProgramFiles\DinamoRent\dinamo-rent.exe"
     )
     foreach ($c in $cands) { if (Test-Path $c) { $exe = $c; break } }
+    # Fallback acotado a las tres rutas conocidas (LOCALAPPDATA, Programs y
+    # Program Files): barrer todo LOCALAPPDATA tarda minutos en un equipo real
+    # y puede devolver una copia vieja (un instalador descomprimido, por ejemplo).
     if (-not $exe) {
-        $exe = Get-ChildItem $env:LOCALAPPDATA, $env:ProgramFiles -Recurse -Filter 'dinamo-rent.exe' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+        $roots = @(
+            (Join-Path $env:LOCALAPPDATA 'DinamoRent'),
+            (Join-Path $env:LOCALAPPDATA 'Programs'),
+            (Join-Path $env:ProgramFiles 'DinamoRent')
+        ) | Where-Object { $_ -and (Test-Path $_) }
+        if ($roots) {
+            $exe = Get-ChildItem -Path $roots -Recurse -Depth 2 -Filter 'dinamo-rent.exe' -File -ErrorAction SilentlyContinue |
+                Select-Object -First 1 -ExpandProperty FullName
+        }
     }
 }
 if ($exe) {
@@ -114,6 +125,31 @@ if ($exe) {
     Check "Version 1.2.4" ($ver -like '1.2.4*') "ProductVersion=$ver"
 } else {
     Check "Ejecutable instalado" $false 'no se encontro dinamo-rent.exe'
+}
+
+# 1b) WebView2 Runtime: la app es Tauri y no arranca sin el. Windows 11 lo
+#     trae de fabrica, pero puede faltar en equipos clonados por imagen o
+#     estar bloqueado por politica; mejor diagnosticarlo que ver "salio sola".
+$wv2 = $null
+if ($DryRun) {
+    if (-not $SimularFallo) { $wv2 = '141.0.3537.85 (simulado)' }
+} else {
+    $wv2Keys = @(
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
+        'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
+        'HKCU:\Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+    )
+    foreach ($k in $wv2Keys) {
+        try {
+            $pv = (Get-ItemProperty -Path $k -Name pv -ErrorAction Stop).pv
+            if ($pv -and $pv -ne '0.0.0.0') { $wv2 = $pv; break }
+        } catch { }
+    }
+}
+if ($wv2) {
+    Check "WebView2 Runtime presente" $true "pv=$wv2"
+} else {
+    Check "WebView2 Runtime presente" $false 'instalar el EVERGREEN Bootstrapper de WebView2 (Microsoft Edge WebView2 Runtime)'
 }
 
 # 2) Arranque: proceso vivo tras 10 s (PRIMERO: el primer arranque es el que

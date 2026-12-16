@@ -6,7 +6,7 @@
 // login. Best-effort: ante error se deja la versión vacía (la UI no muestra el
 // sufijo "v…") sin romper nada.
 
-import { appApi } from '$lib/api';
+import { appApi } from '#lib/api.ts';
 
 class AppStore {
 	/** Versión real (p. ej. "1.0.16"); '' si aún no cargó o falló. */

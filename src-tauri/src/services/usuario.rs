@@ -288,8 +288,7 @@ fn validar_base(
         )));
     }
     if let Some(email) = email {
-        if !email.is_empty() && !(email.contains('@') && email.contains('.') && email.len() <= 100)
-        {
+        if !(email.is_empty() || email.contains('@') && email.contains('.') && email.len() <= 100) {
             return Err(AppError::Validation(
                 "El correo electrónico no es válido.".into(),
             ));

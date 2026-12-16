@@ -1,12 +1,13 @@
 # Handsoff — Dinamo Rent ERP (Tauri + SvelteKit + Firebird)
 
-> Última actualización: **2026-11-29** · Estado: **todos los módulos operativos, validación verde · PR #48 (`feat/fase-b-sync-web`) con CI en verde (Fase B + `[web_sync]` en `config.ini`), listo para merge y release · release v1.2.4 en producción · auto-update activo · CI en Node 24**
+> Última actualización: **2026-12-08** · Estado: **todos los módulos operativos, validación verde · PR #48 (`feat/fase-b-sync-web`) mergeado en `main` (`3bd12ea`): Fase B + `[web_sync]` en `config.ini` · release v1.2.4 en producción · auto-update activo · CI en Node 24**
 >
 > **Estado actual en 6 líneas (29-nov-2026):**
+>
 > - **Web (Fase A):** desplegada en producción (`https://www.dinamorentacar.co/api/sync/events`), migraciones Neon aplicadas y sonda cada 10 min activa en Vercel Pro.
 > - **ERP (Fase B):** implementada en rama `feat/fase-b-sync-web` (**PR #48**, CI verde: `Validación` + `Smoke E2E`), migración `0029` (`WEB_RESERVA_PAGO`, `WEB_SYNC_CURSOR`) y lectura de URL/token desde `[web_sync]` en `config.ini` (sin secreto en código).
 > - **Tests:** Vitest **279/279** (30 archivos), `svelte-check` 0 errores, `eslint` 0 errores, `sync_web_integration` **3/3**.
-> - **Siguiente paso operativo:** mergear PR #48, publicar release (ver [`RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md)), configurar `[web_sync].token` en `config.ini` en mostrador y luego rotar `DESKTOP_SYNC_TOKEN` en Vercel.
+> - **Siguiente paso operativo:** el PR #48 ya está en `main`; publicar la release (ver [`RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md)), configurar `[web_sync].token` en `config.ini` del mostrador (o `DINAMO_WEB_SYNC_TOKEN` en el entorno; la URL ya cae por defecto en `https://www.dinamorentacar.co/api/sync`) y luego rotar `DESKTOP_SYNC_TOKEN` en Vercel.
 > - **Nota documental:** las entradas históricas siguientes se conservan como bitácora; los detalles de Fase B viven en [`HANDOFF_FASE_B_SYNC_WEB.md`](HANDOFF_FASE_B_SYNC_WEB.md).
 
 > **Instalación limpia validada de punta a punta (11-08, noche):** se cerró el hueco del
@@ -331,6 +332,9 @@ y `IntoParams` para tuplas de **≤15**. Cualquier SELECT largo debe partirse en
 > quedó commiteada en `feat/fase-b-sync-web` (**PR #48**, CI en verde). Traspaso completo en
 > [`HANDOFF_FASE_B_SYNC_WEB.md`](HANDOFF_FASE_B_SYNC_WEB.md), procedimiento de release en
 > [`RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md) y resumen en §8.
+> **Superado el 30-nov-2026:** sobre la Fase B ya mergeada se corrigieron dos fallos del cliente del
+> feed —vínculo de los históricos por la marca `[ORIGEN: WEB - <código>]` y cursor que avanza aunque un
+> evento falle— commit `a122ae9` en `fix/sync-web-poller-gaps`; detalle en §6 del handoff.
 
 ---
 
@@ -742,7 +746,7 @@ token,"consumidor":"1"}}` → `multas[]` (comparendo, numeroComparendo, valorPag
 - **ts-rs** (`Cargo.toml`): genera tipos TypeScript en `src/lib/types/generated/` a partir de
   `#[derive(TS)]` en structs Rust. Los tipos generados (`Renta`, `Pago`, `Inspeccion`,
   `RentaDatos`) se actualizan con `cargo test`. El frontend puede importarlos con
-  `import type { Pago } from '$lib/types/generated/Pago'`.
+  `import type { Pago } from '#lib/types/generated/Pago'`.
 - **domain/ scaffold** (`src-tauri/src/domain/`): documentación de la futura migración a value
   objects (Dinero, Placa, RangoFechas). No hay código de producción — solo guía para
   migración incremental (Fases 1-4 documentadas en `domain/README.md`).
@@ -1458,7 +1462,15 @@ comandos `sync_web_*`; el frontend, `src/lib/api/syncWeb.ts` (feed, con respaldo
 `?pending=true`), `src/lib/api/syncWebPoller.ts` (poller de 30 s, un solo ciclo en vuelo) y un banner de
 aviso en `/reservas` cuando el feed falla.
 
-**Estado: implementada y verde en local, pero SIN COMMITEAR** (8 archivos modificados + 6 nuevos sobre
-`main`) y con el Rust pendiente de compilar en esta sesión. Traspaso completo —decisiones,
-verificación, deuda y cómo probarlo— en
+**Estado al cierre de la fase: implementada y verde en local, pero SIN COMMITEAR** (8 archivos
+modificados + 6 nuevos sobre `main`) y con el Rust pendiente de compilar en esa sesión. Traspaso
+completo —decisiones, verificación, deuda y cómo probarlo— en
 [`HANDOFF_FASE_B_SYNC_WEB.md`](HANDOFF_FASE_B_SYNC_WEB.md).
+
+> **Superado el 30-nov-2026 (párrafo anterior y §3 de este documento):** la Fase B quedó mergeada
+> (`PR #48`) y sobre ella se corrigieron dos fallos del cliente del feed: el vínculo de las reservas
+> históricas por la marca `[ORIGEN: WEB - <código>]` (antes quedaban con `id_reserva` nulo y se
+> duplicaban al llegar el primer evento nuevo) y el cursor, que ahora avanza aunque un evento falle en
+> lugar de repetir el lote cada 30 s. Commit `a122ae9` en `fix/sync-web-poller-gaps`; tests en
+> `src/lib/api/syncWeb.test.ts` (Vitest 284/284) y detalle en §6 de
+> [`HANDOFF_FASE_B_SYNC_WEB.md`](HANDOFF_FASE_B_SYNC_WEB.md).

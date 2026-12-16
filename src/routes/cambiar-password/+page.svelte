@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
-	import { authApi, ApiError } from '$lib/api';
-	import { session } from '$lib/stores/session.svelte';
+	import { authApi, ApiError } from '#lib/api.ts';
+	import { session } from '#lib/stores/session.svelte.ts';
 
 	let currentPassword = $state('');
 	let newPassword = $state('');

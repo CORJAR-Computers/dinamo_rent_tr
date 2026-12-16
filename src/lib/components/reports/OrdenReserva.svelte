@@ -6,10 +6,10 @@
 	// window.print(); las reglas @media print de app.css muestran solo el área
 	// .print-area cuando el body tiene la clase .printing.
 	import { onMount } from 'svelte';
-	import type { Reserva } from '$lib/api';
-	import { formatCOP, formatDate } from '$lib/utils/format';
-	import { empresa } from '$lib/stores/empresa.svelte';
-	import { sid } from '$lib/stores/session.svelte';
+	import type { Reserva } from '#lib/api.ts';
+	import { formatCOP, formatDate } from '#lib/utils/format.ts';
+	import { empresa } from '#lib/stores/empresa.svelte.ts';
+	import { sid } from '#lib/stores/session.svelte.ts';
 
 	// Datos + logo de la empresa (setup inicial); fallback estático si no hay config.
 	onMount(() => {

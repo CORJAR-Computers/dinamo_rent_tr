@@ -1,11 +1,11 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { auditoriaApi, ApiError, type AuditoriaEvento } from '$lib/api';
-	import { session } from '$lib/stores/session.svelte';
-	import { toast } from '$lib/stores/toast.svelte';
-	import { formatDateTime } from '$lib/utils/format';
-	import { guardRole, guardSesion, haySesion, tieneRol } from '$lib/utils/guards';
-	import DataTable from '$lib/components/DataTable.svelte';
+	import { auditoriaApi, ApiError, type AuditoriaEvento } from '#lib/api.ts';
+	import { session } from '#lib/stores/session.svelte.ts';
+	import { toast } from '#lib/stores/toast.svelte.ts';
+	import { formatDateTime } from '#lib/utils/format.ts';
+	import { guardRole, guardSesion, haySesion, tieneRol } from '#lib/utils/guards.ts';
+	import DataTable from '#lib/components/DataTable.svelte';
 
 	const sid = () => session.token ?? '';
 	const POR_PAGINA = 50;
