@@ -9,6 +9,7 @@ import { tauri } from '../../test/tauri';
 import {
 	ESTADO_WEB_CANCELADA_CON_RENTA,
 	confirmarDevolucionWeb,
+	esCanceladaPendienteRevision,
 	instanteDevolucion,
 	syncWebApi,
 	type AckPendienteWeb,
@@ -34,7 +35,7 @@ interface LoteFeed {
 interface BackendFalso {
 	reservasLocales: ReservaLocalFalsa[];
 	pagos: Map<string, PagoWeb>;
-	creadas: { id: number }[];
+	creadas: { id: number; observaciones: string; abono: string }[];
 	/** Ids locales que el ERP anuló por cancelación en la web. */
 	canceladas: number[];
 	/** Filas que el ciclo dejó en la bitácora (`auditoria`). */
@@ -48,6 +49,10 @@ interface BackendFalso {
 	acksPendientes: AckPendienteWeb[];
 	/** Cuerpos que el cliente envió a `sync_web_guardar_ack_pendiente`. */
 	acksEscritos: AckPendienteWeb[];
+	/** `sessionId` con los que se pidió `sync_web_obtener_config`. */
+	configSessions: (string | undefined)[];
+	/** Reservas que devuelve el flujo clásico `?pending=true`. */
+	pendientesWeb: WebReservation[];
 	fetch: ReturnType<typeof vi.fn>;
 }
 
@@ -71,6 +76,10 @@ interface OpcionesBackend {
 	cancelarIdempotente?: boolean;
 	/** Id de reserva local que tiene una renta en curso en el mostrador. */
 	rentaActivaParaReserva?: number;
+	/** El POST del ACK salta el reloj 9 s: agota el presupuesto del ciclo. */
+	ackSaltaReloj?: boolean;
+	/** Reservas que devuelve el flujo clásico `?pending=true`. */
+	pendientesWeb?: WebReservation[];
 }
 
 function respuesta(cuerpo: unknown): Response {
@@ -142,10 +151,15 @@ function montarBackend(lotes: LoteFeed[], opciones: OpcionesBackend = {}): Backe
 		acks: [],
 		acksPendientes: opciones.acksPendientes ?? [],
 		acksEscritos: [],
+		configSessions: [],
+		pendientesWeb: opciones.pendientesWeb ?? [],
 		fetch: vi.fn()
 	};
 
-	tauri.register('sync_web_obtener_config', () => ({ url: URL_FEED, token: 'tok-test' }));
+	tauri.register('sync_web_obtener_config', (args: any) => {
+		backend.configSessions.push(args?.sessionId as string | undefined);
+		return { url: URL_FEED, token: 'tok-test' };
+	});
 	tauri.register('sync_web_leer_cursor', () => cursor);
 	tauri.register('sync_web_guardar_cursor', (args: any) => {
 		cursor = args.revision as number;
@@ -160,12 +174,20 @@ function montarBackend(lotes: LoteFeed[], opciones: OpcionesBackend = {}): Backe
 	// Vínculos web con su token, del más reciente al más antiguo (los lee la
 	// confirmación de la devolución para encontrar el `idWeb` de una reserva).
 	tauri.register('sync_web_listar_pagos', () => [...backend.pagos.values()].reverse());
+	tauri.register(
+		'sync_web_obtener_pago_por_reserva',
+		(args: any) =>
+			[...backend.pagos.values()].reverse().find((p) => p.idReserva === args.idReserva) ?? null
+	);
 	tauri.register('listar_reservas', () => {
 		backend.listados++;
 		return backend.reservasLocales;
 	});
 	// Cola de ACK persistida (WEB_SYNC_ACK_PENDIENTE): upsert, listado y borrado.
-	tauri.register('sync_web_listar_acks_pendientes', () => backend.acksPendientes);
+	// Como el repositorio Rust: los ACK con 10 o más intentos salen de la cola.
+	tauri.register('sync_web_listar_acks_pendientes', () =>
+		backend.acksPendientes.filter((a) => (a.intentos ?? 0) < 10)
+	);
 	tauri.register('sync_web_guardar_ack_pendiente', (args: any) => {
 		// Como el servicio Rust: el contador lo pone el backend y no se reinicia.
 		const recibido = args.ack as AckPendienteWeb;
@@ -209,15 +231,37 @@ function montarBackend(lotes: LoteFeed[], opciones: OpcionesBackend = {}): Backe
 		// Simula un fallo de Firebird solo para la reserva marcada como rota.
 		if (observaciones.includes('WEB-FALLA')) throw new Error('Firebird no disponible');
 		const reserva = { id: 900 + backend.creadas.length, observaciones };
-		backend.creadas.push(reserva);
+		backend.creadas.push({ ...reserva, abono: String(args?.datos?.abono ?? '') });
 		backend.reservasLocales.push(reserva);
 		return reserva;
 	});
 
 	backend.fetch = vi.fn(async (url: string, init?: RequestInit) => {
 		const texto = String(url);
+		if (texto.includes('pending=true')) {
+			return respuesta({
+				ok: true,
+				count: backend.pendientesWeb.length,
+				reservations: backend.pendientesWeb
+			});
+		}
+		if (texto.includes('?code=')) {
+			const code = new URL(texto).searchParams.get('code') ?? '';
+			return respuesta({
+				ok: true,
+				reservation: {
+					...reservaWeb({ code }),
+					docPhotoUrl: 'https://docs.test/doc.jpg',
+					licensePhotoUrl: 'https://docs.test/lic.jpg',
+					signatureDataUrl: 'https://docs.test/firma.png'
+				}
+			});
+		}
 		if (!texto.includes('/events')) {
 			backend.acks.push(JSON.parse(String(init?.body ?? '{}')));
+			if (opciones.ackSaltaReloj) {
+				vi.setSystemTime(Date.now() + 9_000);
+			}
 			// Como un fetch real que no responde: se queda colgado hasta que vence
 			// el plazo y el AbortSignal lo corta.
 			if (opciones.ackCuelga) {
@@ -258,6 +302,17 @@ function montarBackend(lotes: LoteFeed[], opciones: OpcionesBackend = {}): Backe
 
 	return backend;
 }
+
+describe('estado web de cancelación pendiente de revisión', () => {
+	it('cabe en la columna ESTADO_WEB (20) y reconoce también el valor legado truncado', () => {
+		expect(ESTADO_WEB_CANCELADA_CON_RENTA.length).toBeLessThanOrEqual(20);
+		expect(esCanceladaPendienteRevision(ESTADO_WEB_CANCELADA_CON_RENTA)).toBe(true);
+		// Las filas escritas por la versión anterior quedaron truncadas a 20.
+		expect(esCanceladaPendienteRevision('CANCELADA_PENDIENTE')).toBe(true);
+		expect(esCanceladaPendienteRevision('CANCELADA')).toBe(false);
+		expect(esCanceladaPendienteRevision(null)).toBe(false);
+	});
+});
 
 describe('backfill de la primera pasada (desktopRef legacy DESK-*)', () => {
 	it('vincula la reserva histórica por su marca de origen y no la duplica al llegar un evento nuevo', async () => {
@@ -400,6 +455,74 @@ describe('backfill de la primera pasada (desktopRef legacy DESK-*)', () => {
 		// El siguiente ciclo pide desde la revisión alcanzada, no desde 0:
 		// el histórico no se repite mientras el fallo persiste.
 		expect(backend.pedidos).toEqual([0, 4]);
+	});
+
+	it('anula en la primera pasada una reserva histórica que la web canceló', async () => {
+		const backend = montarBackend(
+			[
+				{
+					nextSince: 12,
+					reservations: [reservaWeb({ status: 'CANCELADA', synced: true, syncRevision: 12 })]
+				}
+			],
+			{ reservasLocales: [{ id: 42, observaciones: MARCA_ORIGEN }] }
+		);
+
+		const resultado = await syncWebApi.sincronizarEventos('s-primera-cancelada');
+
+		expect(resultado.ok).toBe(true);
+		expect(resultado.canceladas).toBe(1);
+		expect(backend.canceladas).toEqual([42]);
+		expect(backend.creadas).toHaveLength(0);
+	});
+
+	it('refresca token y estado en la primera pasada aunque el vínculo no cambie', async () => {
+		const backend = montarBackend(
+			[
+				{
+					nextSince: 10,
+					reservations: [
+						reservaWeb({
+							synced: true,
+							syncRevision: 10,
+							payment: {
+								status: 'APROBADO',
+								cardBrand: 'VISA',
+								cardLast4: '4242',
+								token: 'tk-2',
+								tokenStatus: 'EXPIRADO',
+								tokenValidUntil: '2026-12-01',
+								tokenFranchise: 'visa'
+							}
+						})
+					]
+				}
+			],
+			{ reservasLocales: [{ id: 42, observaciones: MARCA_ORIGEN }] }
+		);
+		backend.pagos.set('web-1', {
+			idWeb: 'web-1',
+			codigo: 'WEB-ABC123',
+			idReserva: 42,
+			token: 'tk-1',
+			tokenStatus: 'OK',
+			tokenValidUntil: '2026-11-30',
+			tokenFranchise: 'visa',
+			cardBrand: 'VISA',
+			cardLast4: '4242',
+			estadoWeb: 'CONFIRMADA'
+		});
+
+		const resultado = await syncWebApi.sincronizarEventos('s-primera-token');
+
+		expect(resultado.ok).toBe(true);
+		expect(resultado.actualizadas).toBe(1);
+		expect(backend.pagos.get('web-1')).toMatchObject({
+			idReserva: 42,
+			token: 'tk-2',
+			tokenStatus: 'EXPIRADO'
+		});
+		expect(backend.creadas).toHaveLength(0);
 	});
 
 	it('reconstruye el índice en cada ciclo: un pago perdido no duplica la reserva', async () => {
@@ -602,6 +725,14 @@ describe('ACK de importarReserva a la web', () => {
 			// La última reserva ni se intenta: la web la seguirá dando por no
 			// sincronizada y el siguiente ciclo la confirmará.
 			expect(backend.acks.some((ack) => ack.entityId === 'web-11')).toBe(false);
+			// La reserva aplazada no se encola ni gasta intento: se confirma en el
+			// ciclo siguiente sin consumir el límite de 10 de la cola.
+			expect(backend.acksPendientes.some((a) => a.idWeb === 'web-11')).toBe(false);
+			expect(backend.acksEscritos.some((a) => a.idWeb === 'web-11')).toBe(false);
+			// Las que sí se intentaron y fallaron quedan con 1 intento, no con 3.
+			for (const ack of backend.acksEscritos) {
+				expect(backend.acksPendientes.find((p) => p.idWeb === ack.idWeb)?.intentos).toBe(1);
+			}
 			expect(
 				resultado.errores.filter((e) => e.includes('presupuesto de ACK del ciclo agotado'))
 			).not.toHaveLength(0);
@@ -721,6 +852,34 @@ describe('cola de ACK pendientes (WEB_SYNC_ACK_PENDIENTE)', () => {
 		expect(backend.acks).toHaveLength(1);
 		expect(backend.acksPendientes).toHaveLength(0);
 	});
+	it('con presupuesto agotado deja el ACK en la cola sin gastar intento', async () => {
+		vi.useFakeTimers();
+		try {
+			const backend = montarBackend([{ nextSince: 6, reservations: [] }], {
+				cursorInicial: 5,
+				ackFallos: 99,
+				ackSaltaReloj: true,
+				acksPendientes: [
+					{ ...PENDIENTE },
+					{ ...PENDIENTE, idWeb: 'web-2', codigo: 'WEB-OTRA', idReserva: 43, intentos: 2 }
+				]
+			});
+
+			const ciclo = syncWebApi.sincronizarEventos('s-cola-presupuesto');
+			await vi.advanceTimersByTimeAsync(10_000);
+			const resultado = await ciclo;
+
+			// El primero consumió el presupuesto con su primer intento; el segundo ni se envía.
+			expect(backend.acks.map((a) => a.entityId)).toEqual(['web-1']);
+			expect(backend.acksEscritos.map((a) => a.idWeb)).toEqual(['web-1']);
+			expect(backend.acksPendientes.find((a) => a.idWeb === 'web-1')?.intentos).toBe(3);
+			expect(backend.acksPendientes.find((a) => a.idWeb === 'web-2')?.intentos).toBe(2);
+			expect(backend.acksEscritos.some((a) => a.idWeb === 'web-2')).toBe(false);
+			expect(resultado.errores.join(' ')).toContain('presupuesto de ACK agotado');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });
 
 describe('plazo de las peticiones web (AbortSignal)', () => {
@@ -788,6 +947,87 @@ describe('plazo de las peticiones web (AbortSignal)', () => {
 		// devolver la promesa de la petición colgada.
 		await ejecutarCicloSyncWeb('s-plazo');
 		expect(backend.pedidos).toHaveLength(2);
+	});
+});
+
+describe('feed — reservas PENDIENTE y pago real', () => {
+	it('no importa una PENDIENTE ni envía ACK, y la importa cuando la web la cobra', async () => {
+		const backend = montarBackend([
+			{
+				nextSince: 2,
+				reservations: [
+					reservaWeb({
+						status: 'PENDIENTE',
+						synced: false,
+						syncRevision: 2,
+						desktopRef: null,
+						payment: { status: 'PENDIENTE' }
+					})
+				]
+			},
+			{
+				nextSince: 3,
+				reservations: [
+					reservaWeb({ status: 'PAGADA', synced: false, syncRevision: 3, desktopRef: null })
+				]
+			}
+		]);
+
+		const primero = await syncWebApi.sincronizarEventos('s-pendiente');
+
+		expect(primero.ok).toBe(true);
+		expect(primero.importadas).toBe(0);
+		expect(primero.errores).toEqual([]);
+		expect(primero.cursor).toBe(2);
+		expect(backend.creadas).toHaveLength(0);
+		expect(backend.acks).toHaveLength(0);
+		expect(backend.pagos.has('web-1')).toBe(false);
+
+		const segundo = await syncWebApi.sincronizarEventos('s-pendiente');
+
+		expect(segundo.ok).toBe(true);
+		expect(segundo.importadas).toBe(1);
+		expect(backend.creadas).toHaveLength(1);
+		expect(backend.creadas[0].abono).toBe('450000');
+		expect(backend.creadas[0].observaciones).toContain('PAGADA ONLINE');
+	});
+
+	it('no marca como pagada una reserva sin pago aprobado', async () => {
+		const backend = montarBackend([
+			{
+				nextSince: 2,
+				reservations: [
+					reservaWeb({
+						status: 'CONFIRMADA',
+						synced: false,
+						syncRevision: 2,
+						desktopRef: null,
+						payment: { status: 'RECHAZADO' }
+					})
+				]
+			}
+		]);
+
+		const resultado = await syncWebApi.sincronizarEventos('s-sin-pago');
+
+		expect(resultado.importadas).toBe(1);
+		expect(backend.creadas[0].abono).toBe('0');
+		expect(backend.creadas[0].observaciones).not.toContain('PAGADA ONLINE');
+	});
+
+	it('el flujo clásico de pendientes no ofrece reservas PENDIENTE', async () => {
+		montarBackend([], {
+			pendientesWeb: [
+				reservaWeb({ id: 'web-p', code: 'WEB-PEND', status: 'PENDIENTE' }),
+				reservaWeb({ id: 'web-c', code: 'WEB-CONF', status: 'CONFIRMADA' })
+			]
+		});
+
+		const res = await syncWebApi.consultarPendientes();
+
+		expect(res.ok).toBe(true);
+		expect(res.reservations.map((r) => r.id)).toEqual(['web-c']);
+		expect(res.count).toBe(1);
 	});
 });
 
@@ -1189,5 +1429,46 @@ describe('devolución real de la reserva a la web (returnedAt)', () => {
 		expect(res).toMatchObject({ estado: 'rechazada', codigo: 'DEVOLUCION_EN_FUTURO' });
 		expect(backend.acks).toHaveLength(1);
 		expect(backend.acksPendientes).toHaveLength(0);
+	});
+
+	it('encuentra el vínculo por reserva aunque el listado de pagos no lo incluya', async () => {
+		const backend = montarBackend([{ nextSince: 1, reservations: [] }]);
+		backend.pagos.set('web-1', PAGO);
+		// El listado tiene tope de 1000 filas: aquí no trae nada y la devolución
+		// debe encontrar el pago con la búsqueda directa por ID_RESERVA.
+		tauri.register('sync_web_listar_pagos', () => []);
+
+		const res = await confirmarDevolucionWeb('s-dev', 42, '2026-12-11T20:30:00.000Z');
+
+		expect(res).toEqual({ estado: 'confirmada' });
+		expect(backend.acks).toEqual([
+			{
+				entity: 'RESERVATION',
+				entityId: 'web-1',
+				desktopRef: 'RES-FB-42',
+				returnedAt: '2026-12-11T20:30:00.000Z'
+			}
+		]);
+	});
+});
+
+describe('documentos digitalizados de una reserva web', () => {
+	it('pide la configuración con el sessionId y descarga los documentos', async () => {
+		const backend = montarBackend([{ nextSince: 1, reservations: [] }]);
+
+		const res = await syncWebApi.obtenerDocumentosReserva('WEB-ABC123', 's-docs');
+
+		expect(res).toMatchObject({
+			ok: true,
+			code: 'WEB-ABC123',
+			docPhotoUrl: 'https://docs.test/doc.jpg',
+			licensePhotoUrl: 'https://docs.test/lic.jpg',
+			signatureDataUrl: 'https://docs.test/firma.png'
+		});
+		expect(backend.configSessions).toContain('s-docs');
+		expect(backend.fetch).toHaveBeenCalledWith(
+			expect.stringContaining('?code=WEB-ABC123'),
+			expect.anything()
+		);
 	});
 });

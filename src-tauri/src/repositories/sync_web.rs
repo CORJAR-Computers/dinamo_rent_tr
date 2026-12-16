@@ -211,6 +211,21 @@ impl SyncWebRepository {
         Ok(row.map(PagoWeb::from_row))
     }
 
+    /// Pago vinculado a una reserva local concreta.
+    ///
+    /// `listar_pagos` tiene tope de 1000 filas; la devolución de garantía no puede
+    /// depender de que su fila quede dentro de ese tope.
+    pub fn obtener_pago_por_reserva(
+        conn: &mut PooledConnection,
+        id_reserva: i64,
+    ) -> Result<Option<PagoWeb>, AppError> {
+        let sql = format!(
+            "SELECT FIRST 1 {SELECT_COLS} FROM WEB_RESERVA_PAGO              WHERE ID_RESERVA = ? ORDER BY UPDATED_AT DESC, ID_WEB DESC"
+        );
+        let row: Option<PagoWebRow> = conn.query_first(&sql, (id_reserva,))?;
+        Ok(row.map(PagoWeb::from_row))
+    }
+
     /// Vínculos web con su token, del más reciente al más antiguo.
     ///
     /// El mostrador necesita saber si la garantía de una reserva sigue cobrable

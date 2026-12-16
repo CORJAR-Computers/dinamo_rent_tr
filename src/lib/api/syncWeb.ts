@@ -181,7 +181,26 @@ async function getSyncConfig(sessionId?: string): Promise<{ url: string; token: 
  * anular porque tiene una renta en curso. Se guarda en `WEB_RESERVA_PAGO` como
  * cualquier otro estado, así que la señal queda persistida junto al vínculo.
  */
-export const ESTADO_WEB_CANCELADA_CON_RENTA = 'CANCELADA_PENDIENTE_REVISION';
+export const ESTADO_WEB_CANCELADA_CON_RENTA = 'CANCELADA_REVISAR';
+
+/**
+ * Valor que guardaban versiones anteriores: la columna `ESTADO_WEB` es
+ * VARCHAR(20) y el texto largo se quedó en `CANCELADA_PENDIENTE`.
+ */
+const ESTADO_WEB_CANCELADA_LEGACY = 'CANCELADA_PENDIENTE';
+
+/** ¿La web canceló la reserva pero sigue viva en el mostrador por una renta activa? */
+export function esCanceladaPendienteRevision(estadoWeb?: string | null): boolean {
+	return estadoWeb === ESTADO_WEB_CANCELADA_CON_RENTA || estadoWeb === ESTADO_WEB_CANCELADA_LEGACY;
+}
+
+/**
+ * Una reserva web `PENDIENTE` todavía no está pagada: se espera al evento que la
+ * deje en `CONFIRMADA` o `PAGADA`. Importarla antes la marcaría como pagada.
+ */
+function esReservaWebImportable(webR: WebReservation): boolean {
+	return webR.status !== 'PENDIENTE';
+}
 
 /**
  * Deja en la bitácora el resultado de una cancelación web: aplicada (sin
@@ -452,7 +471,15 @@ function esErrorDefinitivo(status: number): boolean {
  * él, un rechazo de la devolución se veía como un 400 o un 409 genérico.
  */
 type AckResultado =
-	{ ok: true } | { ok: false; mensaje: string; conflicto: boolean; codigo?: string };
+	| { ok: true }
+	| {
+			ok: false;
+			mensaje: string;
+			conflicto: boolean;
+			codigo?: string;
+			/** No se llegó a intentar el envío por presupuesto: no cuenta como intento. */
+			aplazado?: boolean;
+	  };
 
 /**
  * Motivo y `codigo` del rechazo, tal como los explica la web.
@@ -536,11 +563,17 @@ async function confirmarImportacionWeb(
 	idCliente?: number,
 	returnedAt?: string | null
 ): Promise<AckResultado> {
-	const fallo = (mensaje: string, conflicto = false, codigo?: string): AckResultado => ({
+	const fallo = (
+		mensaje: string,
+		conflicto = false,
+		codigo?: string,
+		aplazado = false
+	): AckResultado => ({
 		ok: false,
 		mensaje,
 		conflicto,
-		...(codigo ? { codigo } : {})
+		...(codigo ? { codigo } : {}),
+		...(aplazado ? { aplazado } : {})
 	});
 
 	let config: { url: string; token: string };
@@ -554,13 +587,18 @@ async function confirmarImportacionWeb(
 	const cuerpo = JSON.stringify(cuerpoDelAck(reserva, idReserva, idCliente, returnedAt));
 
 	let ultimoError = 'sin detalle';
+	let intentosHechos = 0;
 	for (let intento = 1; intento <= ACK_INTENTOS; intento++) {
 		// Sin presupuesto no se envía nada: el ciclo termina a tiempo y la reserva
 		// se confirma en la pasada siguiente.
 		if (presupuestoAck <= 0) {
 			ultimoError = 'presupuesto de ACK del ciclo agotado';
+			// Si no se llegó a enviar ni un intento, no es un fallo de la web: se
+			// aplaza sin encolar ni gastar intento en la cola de pendientes.
+			if (intentosHechos === 0) return fallo(ultimoError, false, undefined, true);
 			break;
 		}
+		intentosHechos++;
 		const inicio = Date.now();
 		try {
 			const res = await fetch(config.url, {
@@ -658,18 +696,18 @@ export async function confirmarDevolucionWeb(
 	idReserva: number,
 	returnedAt: string
 ): Promise<ResultadoDevolucionWeb> {
-	let pagos: PagoWeb[];
+	let pago: PagoWeb | null;
 	try {
-		pagos = await syncWebApi.listarPagos(sessionId);
+		// Búsqueda directa por la reserva local: el listado tiene tope de 1000 filas
+		// y un vínculo antiguo quedaría fuera.
+		pago = await syncWebApi.obtenerPagoPorReserva(sessionId, idReserva);
 	} catch (e) {
 		return {
 			estado: 'rechazada',
 			mensaje: `No se pudo leer WEB_RESERVA_PAGO: ${(e as Error).message}`
 		};
 	}
-	// El vínculo puede estar en cualquier fila: se busca por la reserva local.
-	const pago = pagos.find((p) => p.idReserva === idReserva);
-	if (!pago) return { estado: 'no-aplica' };
+	if (!pago || pago.idReserva !== idReserva) return { estado: 'no-aplica' };
 
 	// El envío lo dispara el operador, no el poller: se le da presupuesto propio
 	// aunque el ciclo anterior lo haya agotado.
@@ -752,6 +790,7 @@ async function reintentarAcksPendientes(sessionId: string, errores: string[]): P
 	}
 
 	let fallidos = 0;
+	let aplazados = 0;
 	for (const ack of pendientes.slice(0, ACK_PENDIENTES_POR_CICLO)) {
 		const res = await confirmarImportacionWeb(
 			sessionId,
@@ -759,6 +798,12 @@ async function reintentarAcksPendientes(sessionId: string, errores: string[]): P
 			ack.idReserva,
 			ack.idCliente ?? undefined
 		);
+		// Presupuesto agotado sin intentar el envío: la fila se queda tal cual, con
+		// el mismo contador de intentos, para el ciclo siguiente.
+		if (!res.ok && res.aplazado) {
+			aplazados++;
+			continue;
+		}
 		try {
 			if (res.ok) {
 				await syncWebApi.borrarAckPendiente(sessionId, ack.idWeb);
@@ -789,6 +834,11 @@ async function reintentarAcksPendientes(sessionId: string, errores: string[]): P
 			`${fallidos} ACK pendientes siguen sin confirmarse en la web; se reintentarán en el próximo ciclo.`
 		);
 	}
+	if (aplazados > 0) {
+		errores.push(
+			`${aplazados} ACK pendientes quedan para el próximo ciclo (presupuesto de ACK agotado); no se gastó intento.`
+		);
+	}
 }
 
 export const syncWebApi = {
@@ -816,12 +866,10 @@ export const syncWebApi = {
 			});
 			const data = await parseJsonSafe(res);
 			if (res.ok && data?.ok) {
-				const reservations = (data.reservations as WebReservation[]) || [];
-				return {
-					ok: true,
-					count: Number(data.count ?? reservations.length),
-					reservations
-				};
+				const todas = (data.reservations as WebReservation[]) || [];
+				// Una reserva PENDIENTE aún no está pagada: no es una reserva por importar.
+				const reservations = todas.filter(esReservaWebImportable);
+				return { ok: true, count: reservations.length, reservations };
 			}
 			return { ok: false, count: 0, reservations: [] };
 		} catch {
@@ -892,6 +940,10 @@ export const syncWebApi = {
 	obtenerPago: (sessionId: string, idWeb: string) =>
 		invokeCmd<PagoWeb | null>('sync_web_obtener_pago', { sessionId, idWeb }),
 
+	/** Pago vinculado a una reserva local (búsqueda directa, sin el tope de 1000 del listado). */
+	obtenerPagoPorReserva: (sessionId: string, idReserva: number) =>
+		invokeCmd<PagoWeb | null>('sync_web_obtener_pago_por_reserva', { sessionId, idReserva }),
+
 	/** Guarda el token de garantía de una reserva web. */
 	guardarPago: (sessionId: string, pago: PagoWeb) =>
 		invokeCmd<PagoWeb>('sync_web_guardar_pago', { sessionId, pago }),
@@ -955,6 +1007,8 @@ export const syncWebApi = {
 		ackError?: string;
 		/** La web rechazó el ACK (409): reintentarlo no lo arregla. */
 		ackConflicto?: boolean;
+		/** Presupuesto de ACK agotado sin intentar el envío: no se encoló. */
+		ackAplazado?: boolean;
 		/** Vínculo ambiguo: no se importó ni se reasignó nada. */
 		conflicto?: string;
 	}> => {
@@ -989,8 +1043,9 @@ export const syncWebApi = {
 				webR.synced || acksConfirmadosCiclo.has(webR.id)
 					? { ok: true }
 					: await confirmarImportacionWeb(sessionId, webR, idYaImportada);
-			if (!ack.ok && !ack.conflicto) {
-				// Solo lo que puede mejorar se encola: un 409 seguiría rechazándose.
+			if (!ack.ok && !ack.conflicto && !ack.aplazado) {
+				// Solo lo que puede mejorar se encola: un 409 seguiría rechazándose y
+				// un aplazado por presupuesto no debe gastar intentos.
 				await encolarAckFallido(
 					sessionId,
 					{ idWeb: webR.id, codigo: webR.code, idReserva: idYaImportada },
@@ -1001,7 +1056,13 @@ export const syncWebApi = {
 				importada: false,
 				idReserva: idYaImportada,
 				ack: ack.ok,
-				...(ack.ok ? {} : { ackError: ack.mensaje, ackConflicto: ack.conflicto })
+				...(ack.ok
+					? {}
+					: {
+							ackError: ack.mensaje,
+							ackConflicto: ack.conflicto,
+							...(ack.aplazado ? { ackAplazado: true } : {})
+						})
 			};
 		}
 
@@ -1038,9 +1099,12 @@ export const syncWebApi = {
 		const tieneLic = webR.licensePhotoUrl ? 'SÍ (Digitalizada)' : 'NO';
 		const tieneFirma = webR.signatureDataUrl ? 'SÍ (Firmado digitalmente)' : 'NO';
 
+		const pagoAprobado = webR.payment?.status === 'APROBADO';
 		const obs =
 			`[ORIGEN: WEB - ${webR.code}]\n` +
-			`Pago: PAGADA ONLINE Place to Pay (${webR.payment?.cardBrand || 'Tarjeta'} •••• ${webR.payment?.cardLast4 || ''})\n` +
+			(pagoAprobado
+				? `Pago: PAGADA ONLINE Place to Pay (${webR.payment?.cardBrand || 'Tarjeta'} •••• ${webR.payment?.cardLast4 || ''})\n`
+				: `Pago: sin pago aprobado en la web (estado ${webR.status})\n`) +
 			`Vehículo Solicitado: ${webR.vehicle.name}\n` +
 			`Cobertura: ${webR.insurancePlan === 'TOTAL' ? 'Total Cero Deducible' : 'Básica Legal'}\n` +
 			`Garantía a bloquear en mostrador: $${webR.blockingAmount.toLocaleString('es-CO')}\n` +
@@ -1062,7 +1126,7 @@ export const syncWebApi = {
 			valorDia: String(Math.round(webR.totalAmount / (webR.days || 1))),
 			valorHoraAdic: '0',
 			costoLavado: '0',
-			abono: String(webR.totalAmount),
+			abono: pagoAprobado ? String(webR.totalAmount) : '0',
 			total: String(webR.totalAmount),
 			estado: 'Confirmada',
 			observaciones: obs
@@ -1082,7 +1146,7 @@ export const syncWebApi = {
 		// Un fallo aquí no revierte la importación (la reserva ya está en Firebird
 		// y el token guardado): se devuelve en `ack` para que el ciclo lo registre.
 		const ack = await confirmarImportacionWeb(sessionId, webR, reservaCreada.id, idCliente);
-		if (!ack.ok && !ack.conflicto) {
+		if (!ack.ok && !ack.conflicto && !ack.aplazado) {
 			await encolarAckFallido(
 				sessionId,
 				{
@@ -1127,7 +1191,13 @@ export const syncWebApi = {
 			importada: true,
 			idReserva: reservaCreada.id,
 			ack: ack.ok,
-			...(ack.ok ? {} : { ackError: ack.mensaje, ackConflicto: ack.conflicto })
+			...(ack.ok
+				? {}
+				: {
+						ackError: ack.mensaje,
+						ackConflicto: ack.conflicto,
+						...(ack.aplazado ? { ackAplazado: true } : {})
+					})
 		};
 	},
 
@@ -1159,9 +1229,11 @@ export const syncWebApi = {
 				return resultado;
 			}
 
-			resultado.totalPendientes = pendientesRes.reservations.length;
+			resultado.totalPendientes = pendientesRes.reservations.filter(esReservaWebImportable).length;
 
 			for (const webR of pendientesRes.reservations) {
+				// PENDIENTE aún no está pagada: no se importa hasta que la web la cobre.
+				if (!esReservaWebImportable(webR)) continue;
 				try {
 					const res = await syncWebApi.importarReserva(sessionId, webR);
 					if (res.conflicto) {
@@ -1206,7 +1278,7 @@ export const syncWebApi = {
 			errores: []
 		};
 
-		let cursor: number | null = 0;
+		let cursor: number | null;
 		try {
 			await getSyncConfig(sessionId);
 			reiniciarCicloAck();
@@ -1262,19 +1334,20 @@ export const syncWebApi = {
 				}
 				// Primera pasada: el histórico ya sincronizado no se reimporta como nueva
 				// reserva local, pero sí respaldamos su token en WEB_RESERVA_PAGO si aún no existe.
-				if (primeraPasada && webR.synced) {
+				if (primeraPasada && webR.synced && webR.status !== 'CANCELADA') {
 					if (webR.payment) {
 						try {
 							const pagoExistente = await syncWebApi.obtenerPago(sessionId, webR.id);
-							// Se persiste solo con la reserva local resuelta y si el vínculo cambia:
-							// un id nulo dejaba la reserva «importada» sin vínculo y un id de una
-							// reserva eliminada la dejaba saltada para siempre.
+							// Se persiste con la reserva local resuelta y siempre que haya vínculo:
+							// así se refrescan token y estado aunque el id no cambie. Un id nulo
+							// dejaba la reserva «importada» sin vínculo y un id de una reserva
+							// eliminada la dejaba saltada para siempre.
 							const idVinculo = await idReservaLocalDeWeb(
 								sessionId,
 								webR,
 								pagoExistente?.idReserva ?? null
 							);
-							if (idVinculo && idVinculo !== pagoExistente?.idReserva) {
+							if (idVinculo) {
 								await syncWebApi.guardarPago(sessionId, pagoDeReserva(webR, idVinculo));
 								resultado.actualizadas++;
 							}
@@ -1353,6 +1426,8 @@ export const syncWebApi = {
 					}
 					continue;
 				}
+				// PENDIENTE aún no está pagada: se espera al evento que la confirme o pague.
+				if (!esReservaWebImportable(webR)) continue;
 				try {
 					const res = await syncWebApi.importarReserva(sessionId, webR);
 					if (res.conflicto) {
@@ -1396,6 +1471,7 @@ export const syncWebApi = {
 	 */
 	obtenerDocumentosReserva: async (
 		code: string,
+		sessionId?: string,
 		customUrl?: string,
 		customToken?: string
 	): Promise<{
@@ -1432,7 +1508,7 @@ export const syncWebApi = {
 
 		// 2. Consultar a la Web API
 		try {
-			const config = await getSyncConfig();
+			const config = await getSyncConfig(sessionId);
 			const syncUrl = customUrl || config.url;
 			const syncToken = customToken || config.token;
 			if (!syncToken) {

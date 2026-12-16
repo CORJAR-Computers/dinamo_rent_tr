@@ -65,6 +65,17 @@ impl SyncWebService {
         SyncWebRepository::obtener_pago(conn, id_web.trim())
     }
 
+    /// Pago vinculado a una reserva local (búsqueda directa, sin el tope del listado).
+    pub fn obtener_pago_por_reserva(
+        conn: &mut PooledConnection,
+        id_reserva: i64,
+    ) -> Result<Option<PagoWeb>, AppError> {
+        if id_reserva <= 0 {
+            return Ok(None);
+        }
+        SyncWebRepository::obtener_pago_por_reserva(conn, id_reserva)
+    }
+
     /// Vínculos web con su token, para la tabla del mostrador.
     pub fn listar_pagos(conn: &mut PooledConnection) -> Result<Vec<PagoWeb>, AppError> {
         SyncWebRepository::listar_pagos(conn)

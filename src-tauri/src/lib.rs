@@ -363,6 +363,7 @@ pub fn run() {
             commands::sync_web::sync_web_obtener_config,
             commands::sync_web::sync_web_guardar_pago,
             commands::sync_web::sync_web_obtener_pago,
+            commands::sync_web::sync_web_obtener_pago_por_reserva,
             commands::sync_web::sync_web_leer_cursor,
             commands::sync_web::sync_web_guardar_cursor,
             commands::sync_web::sync_web_listar_acks_pendientes,
