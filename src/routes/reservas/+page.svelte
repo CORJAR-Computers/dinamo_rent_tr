@@ -13,7 +13,7 @@
 		type BusinessLists,
 		type PagoWeb,
 		type CancelacionWebNoAplicada,
-		ESTADO_WEB_CANCELADA_CON_RENTA
+		esCanceladaPendienteRevision
 	} from '#lib/api.ts';
 	import { ejecutarCicloSyncWeb, suscribirCicloSyncWeb } from '#lib/api/syncWebPoller.ts';
 	import { session } from '#lib/stores/session.svelte.ts';
@@ -429,7 +429,12 @@
 		suscribirCicloSyncWeb((res) => {
 			if (res.feedFallido) avisoFeedWeb = res.feedFallido;
 			else if (res.ok) avisoFeedWeb = null;
-			if (res.importadas > 0 || res.canceladas > 0 || res.requierenRevision > 0)
+			if (
+				res.importadas > 0 ||
+				res.actualizadas > 0 ||
+				res.canceladas > 0 ||
+				res.requierenRevision > 0
+			)
 				void Promise.all([
 					cargar(),
 					cargarProximas(),
@@ -1009,7 +1014,7 @@
 								{g.titulo}
 							</span>
 							<span class="text-[11px] text-text-secondary whitespace-nowrap">{g.detalle}</span>
-							{#if pago.estadoWeb === ESTADO_WEB_CANCELADA_CON_RENTA}
+							{#if esCanceladaPendienteRevision(pago.estadoWeb)}
 								<span
 									class="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-bold bg-alerta/15 text-alerta border border-alerta/30 whitespace-nowrap"
 									title="La web la canceló, pero hay una renta activa: no se anuló y queda pendiente de revisión"

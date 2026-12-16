@@ -59,6 +59,18 @@ pub fn sync_web_obtener_pago(
     SyncWebService::obtener_pago(&mut c, &id_web).map_err(|e| e.to_payload())
 }
 
+/// Pago vinculado a una reserva local (búsqueda directa por ID_RESERVA).
+#[tauri::command]
+pub fn sync_web_obtener_pago_por_reserva(
+    state: State<'_, AppState>,
+    session_id: String,
+    id_reserva: i64,
+) -> Cmd<Option<PagoWeb>> {
+    require_session(&state, &session_id)?;
+    let mut c = conn(&state)?;
+    SyncWebService::obtener_pago_por_reserva(&mut c, id_reserva).map_err(|e| e.to_payload())
+}
+
 /// ACK de importación que no llegó a la web, para reintentarlo al inicio del ciclo.
 #[tauri::command]
 pub fn sync_web_listar_acks_pendientes(

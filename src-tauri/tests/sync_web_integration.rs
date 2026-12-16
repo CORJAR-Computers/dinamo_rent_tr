@@ -132,6 +132,39 @@ fn listar_pagos_devuelve_los_vinculos_con_su_token() {
 
 #[test]
 #[serial]
+fn obtener_pago_por_reserva_encuentra_el_vinculo() {
+    let (pool, _limpieza) = pool_sobre_copia();
+    let mut conn = pool.get().expect("conn");
+
+    SyncWebService::guardar_pago(
+        &mut conn,
+        pago("cmtest0000000000000000101", Some(55_001), "tok-r", "OK"),
+    )
+    .expect("guardar pago con reserva");
+    SyncWebService::guardar_pago(
+        &mut conn,
+        pago("cmtest0000000000000000102", Some(55_002), "tok-s", "OK"),
+    )
+    .expect("guardar otro pago con reserva");
+
+    let encontrado = SyncWebService::obtener_pago_por_reserva(&mut conn, 55_001)
+        .expect("obtener pago por reserva")
+        .expect("el pago de la reserva debe existir");
+    assert_eq!(encontrado.id_web, "cmtest0000000000000000101");
+    assert_eq!(encontrado.id_reserva, Some(55_001));
+    assert_eq!(encontrado.token.as_deref(), Some("tok-r"));
+
+    // Otra reserva no devuelve la fila ajena, y un id inválido no consulta.
+    let otro = SyncWebService::obtener_pago_por_reserva(&mut conn, 99_999)
+        .expect("buscar reserva sin pago");
+    assert!(otro.is_none());
+    let invalido =
+        SyncWebService::obtener_pago_por_reserva(&mut conn, 0).expect("id inválido no falla");
+    assert!(invalido.is_none());
+}
+
+#[test]
+#[serial]
 fn cancelaciones_no_aplicadas_se_leen_de_la_bitacora() {
     use dinamo_rent_lib::core::audit::log_audit;
 

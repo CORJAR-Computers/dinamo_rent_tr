@@ -59,7 +59,7 @@
 		cargando = true;
 		error = '';
 		try {
-			const res = await syncWebApi.obtenerDocumentosReserva(code);
+			const res = await syncWebApi.obtenerDocumentosReserva(code, sid());
 			if (res.ok) {
 				docs = res;
 			} else {
